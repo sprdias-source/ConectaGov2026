@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { AlertTriangle, Loader2 } from 'lucide-react'
+import { AlertTriangle, Loader2, Eye, EyeOff } from 'lucide-react'
 import Modal from './Modal'
 import { Field, Input, Button } from './FormControls'
 import ErrorAlert from './ErrorAlert'
@@ -37,9 +37,12 @@ export default function DeleteWithPasswordDialog({
 }: DeleteWithPasswordDialogProps) {
   const { user } = useAuth()
   const [password, setPassword] = useState('')
+  const [mostrarSenha, setMostrarSenha] = useState(false)
   const [checking, setChecking] = useState(false)
   const [passwordError, setPasswordError] = useState<string | null>(null)
   const [failedAttempts, setFailedAttempts] = useState(0)
+  const [sendingReset, setSendingReset] = useState(false)
+  const [resetInfo, setResetInfo] = useState<string | null>(null)
 
   // Toda vez que o modal abre, recarrega do banco o contador de tentativas
   // dessa MESMA exclusão (mesmo entityId) — é isso que faz o "bloqueio"
@@ -89,12 +92,33 @@ export default function DeleteWithPasswordDialog({
   const handleCancel = () => {
     setPassword('')
     setPasswordError(null)
+    setMostrarSenha(false)
+    setResetInfo(null)
     // Propositalmente NÃO zera failedAttempts aqui — é exatamente isso que
     // tornava o "bloqueio" cosmético (cancelar e reabrir resetava a
     // contagem). O contador só é limpo quando a senha é aceita
     // (handleSubmit) ou quando expira sozinho após alguns minutos
     // (lerTentativas).
     onCancel()
+  }
+
+  // Dispara o e-mail padrão do Supabase Auth de redefinição de senha —
+  // mesmo fluxo da tela de login (ver LoginPage.tsx, modo 'forgot') e do
+  // UnlockWithPasswordDialog. Não fecha este modal: o usuário troca a
+  // senha pelo link do e-mail e volta aqui pra confirmar a exclusão.
+  const handleForgotPassword = async () => {
+    if (!user?.email || sendingReset) return
+    setSendingReset(true)
+    setResetInfo(null)
+    const { error } = await supabase.auth.resetPasswordForEmail(user.email, {
+      redirectTo: window.location.origin,
+    })
+    setSendingReset(false)
+    setResetInfo(
+      error
+        ? 'Não foi possível enviar o e-mail de recuperação. Tente novamente em alguns instantes.'
+        : 'Enviamos um link de redefinição de senha para seu e-mail.'
+    )
   }
 
   return (
@@ -118,15 +142,39 @@ export default function DeleteWithPasswordDialog({
         </p>
 
         <Field label="Confirme sua senha de login para excluir" required>
-          <Input
-            type="password"
-            required
-            autoFocus
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="••••••••"
-          />
+          <div className="relative">
+            <Input
+              type={mostrarSenha ? 'text' : 'password'}
+              required
+              autoFocus
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••"
+              className="pr-10"
+            />
+            <button
+              type="button"
+              onClick={() => setMostrarSenha((m) => !m)}
+              aria-label={mostrarSenha ? 'Ocultar senha' : 'Mostrar senha'}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-base-500 hover:text-base-200 transition"
+            >
+              {mostrarSenha ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
         </Field>
+
+        <button
+          type="button"
+          onClick={handleForgotPassword}
+          disabled={sendingReset}
+          className="text-[11.5px] font-semibold text-accent-400 hover:text-accent-300 transition self-start disabled:opacity-50"
+        >
+          {sendingReset ? 'Enviando...' : 'Esqueci minha senha'}
+        </button>
+
+        {resetInfo && (
+          <p className="text-[12px] text-base-400">{resetInfo}</p>
+        )}
 
         {passwordError && (
           <p className="text-[12px] text-negative-400">{passwordError}</p>
