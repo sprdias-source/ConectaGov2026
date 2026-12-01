@@ -97,13 +97,23 @@ export default function MatrizPermissoes({ supabase }: Props) {
     const membro = membros.find((m) => m.id === teamMemberId)
     const ferramenta = ferramentas.find((f) => f.key === toolKey)
     const nivelAntigo = nivelAtual(teamMemberId, toolKey)
+    // CORREÇÃO DE BUG (achado da auditoria): se essa combinação
+    // (membro, ferramenta) ainda não tinha NENHUMA linha em permissoes —
+    // acontece com qualquer ferramenta criada depois que o membro já tinha
+    // sido convidado — o .map() de atualização otimista não encontrava
+    // nada pra atualizar e virava no-op. O upsert no banco tinha sucesso
+    // (criava a linha), mas a tela continuava mostrando "Sem acesso" até
+    // um refresh manual, parecendo que não salvou.
+    const existiaAntes = permissoes.some((p) => p.team_member_id === teamMemberId && p.tool_key === toolKey)
 
     setPermissoes((atual) =>
-      atual.map((p) =>
-        p.team_member_id === teamMemberId && p.tool_key === toolKey
-          ? { ...p, nivel_acesso: novoNivel }
-          : p
-      )
+      existiaAntes
+        ? atual.map((p) =>
+            p.team_member_id === teamMemberId && p.tool_key === toolKey
+              ? { ...p, nivel_acesso: novoNivel }
+              : p
+          )
+        : [...atual, { team_member_id: teamMemberId, tool_key: toolKey, nivel_acesso: novoNivel }]
     )
     // upsert, não update: um UPDATE simples não cria a linha se essa
     // combinação (membro, ferramenta) ainda não tinha nenhuma permissão
@@ -121,11 +131,13 @@ export default function MatrizPermissoes({ supabase }: Props) {
 
     if (error) {
       setPermissoes((atual) =>
-        atual.map((p) =>
-          p.team_member_id === teamMemberId && p.tool_key === toolKey
-            ? { ...p, nivel_acesso: nivelAntigo }
-            : p
-        )
+        existiaAntes
+          ? atual.map((p) =>
+              p.team_member_id === teamMemberId && p.tool_key === toolKey
+                ? { ...p, nivel_acesso: nivelAntigo }
+                : p
+            )
+          : atual.filter((p) => !(p.team_member_id === teamMemberId && p.tool_key === toolKey))
       )
       setErro(`Não foi possível salvar a permissão de ${membro?.nome || membro?.email || 'membro'} em ${ferramenta?.nome || toolKey}: ${error.message}`)
       return

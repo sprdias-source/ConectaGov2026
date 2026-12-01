@@ -91,11 +91,11 @@ export default function RelatorioContratos({ clients, contracts, biddings }: { c
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3 screen-only">
-        {(['ativo', 'vencendo', 'vencido', 'rescindido', 'licitacao'] as const).map((tipo) => (
+      <div className="grid grid-cols-2 md:grid-cols-6 gap-3 screen-only">
+        {(['ativo', 'vencendo', 'vencido', 'rescindido', 'licitacao', 'sem_vigencia'] as const).map((tipo) => (
           <Card key={tipo} className="p-3">
             <p className="text-[10px] uppercase tracking-wider text-base-500 font-bold mb-1">{STATUS_LABEL[tipo]}</p>
-            <p className={`text-lg font-extrabold ${STATUS_COR[tipo]}`}>{(statsContratos[tipo] ?? 0) + (tipo === 'ativo' ? (statsContratos['sem_vigencia'] ?? 0) : 0)}</p>
+            <p className={`text-lg font-extrabold ${STATUS_COR[tipo]}`}>{statsContratos[tipo] ?? 0}</p>
           </Card>
         ))}
       </div>

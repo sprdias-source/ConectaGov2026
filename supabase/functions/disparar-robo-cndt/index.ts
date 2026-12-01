@@ -55,6 +55,13 @@ Deno.serve(async (req) => {
       .from('clients').select('cnpj').eq('id', clientId).single()
     if (error || !cliente) throw new Error('Cliente não encontrado ou sem permissão de acesso')
     if (!cliente.cnpj) throw new Error('Este cliente não tem CNPJ cadastrado')
+    // CORREÇÃO DE BUG (achado da auditoria): sem isso, um CNPJ cadastrado
+    // errado (máscara quebrada, menos de 14 dígitos) só falhava lá na
+    // frente, dentro do Playwright, com um erro genérico de captcha/robô —
+    // sem nenhuma pista de que a causa real era o CNPJ. Valida aqui, antes
+    // de gastar o disparo do robô.
+    const cnpjLimpo = cliente.cnpj.replace(/\D/g, '')
+    if (cnpjLimpo.length !== 14) throw new Error('O CNPJ cadastrado para este cliente está incompleto ou em formato inválido. Corrija o cadastro antes de buscar a certidão.')
 
     const githubPat = Deno.env.get('GITHUB_PAT')
     if (!githubPat) throw new Error('GITHUB_PAT não configurado nos secrets da Edge Function')

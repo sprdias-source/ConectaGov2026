@@ -2,12 +2,19 @@ import { useState, type FormEvent } from 'react'
 import { ShieldCheck, Lock, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react'
 import { supabase } from '../../lib/supabase'
 
-export default function UpdatePasswordPage({ onDone }: { onDone: () => void }) {
+export default function UpdatePasswordPage({ onDone, onCancel }: { onDone: () => void; onCancel: () => void }) {
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+
+  const handleCancel = async () => {
+    setCancelling(true)
+    await onCancel()
+    setCancelling(false)
+  }
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -108,6 +115,15 @@ export default function UpdatePasswordPage({ onDone }: { onDone: () => void }) {
                   className="mt-1 w-full bg-accent-500 hover:bg-accent-400 disabled:opacity-60 text-base-950 font-bold text-sm py-2.5 rounded-lg flex items-center justify-center gap-2 transition"
                 >
                   {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Salvar nova senha'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleCancel}
+                  disabled={cancelling}
+                  className="text-[12.5px] font-semibold text-base-400 hover:text-base-200 transition disabled:opacity-60"
+                >
+                  {cancelling ? 'Saindo...' : 'Cancelar e voltar ao login'}
                 </button>
               </form>
             </>
