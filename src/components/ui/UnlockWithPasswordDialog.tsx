@@ -4,6 +4,7 @@ import Modal from './Modal'
 import { Field, Input, Button } from './FormControls'
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../hooks/useAuth'
+import { isWrongPasswordError } from '../../lib/authErrors'
 import { lerTentativas, gravarTentativas, limparTentativas } from '../../lib/passwordLockout'
 
 interface UnlockWithPasswordDialogProps {
@@ -62,6 +63,15 @@ export default function UnlockWithPasswordDialog({
 
     setChecking(false)
     if (authError) {
+      // CORREÇÃO DE BUG (achado da auditoria): só senha de verdade errada
+      // conta como tentativa falha. Qualquer outro erro (rede instável,
+      // rate limit, 500 do Supabase) não incrementa o contador — sem essa
+      // distinção, uma internet ruim podia bloquear o usuário por 5
+      // minutos mesmo digitando a senha certa.
+      if (!isWrongPasswordError(authError.message)) {
+        setPasswordError('Não foi possível verificar sua senha agora (falha de conexão). Tente novamente.')
+        return
+      }
       const novaContagem = failedAttempts + 1
       setFailedAttempts(novaContagem)
       await gravarTentativas('bidding_unlock', entityId, novaContagem)

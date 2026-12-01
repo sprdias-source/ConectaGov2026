@@ -169,6 +169,15 @@ export function useClientDocuments(clientId?: string) {
           autoRenovavel: false, observacoes, pasta,
         })
       } catch (err) {
+        // CORREÇÃO DE BUG (achado da auditoria): sem isso, um upload que
+        // tinha sucesso no Drive mas falhava ao gravar o registro (rede,
+        // RLS) deixava o arquivo órfão lá pra sempre, sem nenhuma referência
+        // no banco pra encontrar ou limpar depois — mesmo padrão de rollback
+        // que useAttachedFiles.ts já faz nesse mesmo cenário.
+        await (ehArquivoDrive(storagePath)
+          ? excluirNoDrive('client_documents', storagePath)
+          : supabase.storage.from('client-documents').remove([storagePath])
+        ).catch(() => {})
         throw new Error(`Arquivo enviado, mas falhou ao salvar o registro — ${mensagemDeErro(err)}`)
       }
       return { path: storagePath, id }

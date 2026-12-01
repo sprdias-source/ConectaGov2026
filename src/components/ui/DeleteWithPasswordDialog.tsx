@@ -5,6 +5,7 @@ import { Field, Input, Button } from './FormControls'
 import ErrorAlert from './ErrorAlert'
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../hooks/useAuth'
+import { isWrongPasswordError } from '../../lib/authErrors'
 import { lerTentativas, gravarTentativas, limparTentativas } from '../../lib/passwordLockout'
 
 interface DeleteWithPasswordDialogProps {
@@ -73,6 +74,14 @@ export default function DeleteWithPasswordDialog({
 
     setChecking(false)
     if (authError) {
+      // CORREÇÃO DE BUG (achado da auditoria): só senha de verdade errada
+      // conta como tentativa falha — outros erros (rede, rate limit, 500
+      // do Supabase) não incrementam o contador nem arriscam bloquear o
+      // usuário por 5 minutos com a senha certa.
+      if (!isWrongPasswordError(authError.message)) {
+        setPasswordError('Não foi possível verificar sua senha agora (falha de conexão). Tente novamente.')
+        return
+      }
       const novaContagem = failedAttempts + 1
       setFailedAttempts(novaContagem)
       await gravarTentativas('delete_confirmation', entityId, novaContagem)

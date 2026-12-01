@@ -22,7 +22,13 @@ export type NivelAcesso = 'sem_acesso' | 'visualizacao' | 'edicao'
  */
 export function usePermissaoFerramenta(toolKey: string): { nivel: NivelAcesso; carregando: boolean } {
   const { user } = useAuth()
-  const [nivel, setNivel] = useState<NivelAcesso>('edicao')
+  // CORREÇÃO DE BUG (achado da auditoria): default era 'edicao' — um
+  // membro de equipe SEM NENHUM acesso via esse hook por uma fração de
+  // segundo com nível "edição" liberado na UI, antes do fetch assíncrono
+  // resolver (RLS no banco sempre barrou a ação de verdade, mas a UI
+  // chegou a mostrar/permitir botão indevido nesse intervalo). Fail-closed:
+  // começa sem acesso até confirmar.
+  const [nivel, setNivel] = useState<NivelAcesso>('sem_acesso')
   const [carregando, setCarregando] = useState(true)
 
   useEffect(() => {

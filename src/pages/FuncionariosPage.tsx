@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { todayLocalISO } from '../lib/dateUtils'
 import { Users, UserPlus, Wallet, CheckCircle2, AlertTriangle, Pencil, Trash2, Landmark } from 'lucide-react'
 import { PageHeader, Card, EmptyState, StatusBadge } from '../components/ui/Primitives'
@@ -11,7 +12,6 @@ import { useFinancialAccounts } from '../hooks/useFinancialAccounts'
 import { formatBRL, contasInternasIds } from '../hooks/useAccountBalances'
 import { usePermissaoFerramenta } from '../hooks/usePermissaoFerramenta'
 import { supabase } from '../lib/supabase'
-import { fromTransactionRow } from '../lib/mappers'
 import EmployeeFormModal from '../components/funcionarios/EmployeeFormModal'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import ErrorAlert from '../components/ui/ErrorAlert'
@@ -76,7 +76,8 @@ function calcularFechamentoFolha(employee: Employee, bonus: number, tipoSaidaSoc
 
 export default function FuncionariosPage() {
   const { employees, isLoading, addEmployee, updateEmployee, deleteEmployee } = useEmployees()
-  const { transactions, addTransactions, updateTransaction } = useTransactions()
+  const { transactions, addTransactions } = useTransactions()
+  const queryClient = useQueryClient()
   const { accounts } = useFinancialAccounts()
   // Antes não checava nenhuma permissão — qualquer membro convidado
   // conseguia contratar, editar, remover colaboradores e fechar folha de
@@ -175,39 +176,24 @@ export default function FuncionariosPage() {
   // existente daquela competência, ou cria um novo se for o primeiro
   // colaborador fechado no mês. Nunca duplica a guia.
   //
-  // Busca direto no banco (não usa o array `transactions` do cache do
-  // React Query) — fechar a folha de dois colaboradores em sequência rápida
-  // podia consultar o cache ainda desatualizado antes do primeiro fechamento
-  // terminar de invalidar/recarregar, e cada um criava sua própria guia em
-  // vez de somar na mesma. Uma leitura fresca reduz bastante essa janela de
-  // corrida (não elimina 100%, que exigiria uma constraint/upsert atômico
-  // no banco, fora do alcance de uma correção só no cliente).
+  // CORREÇÃO DE BUG (achado da auditoria): antes, isso era um SELECT
+  // seguido de INSERT/UPDATE feitos aqui no cliente — dois comandos
+  // separados, sem lock nenhum. Fechar a folha de dois colaboradores em
+  // sequência muito rápida podia rodar os dois SELECTs antes de qualquer um
+  // dos dois INSERTs terminar, e cada um criava sua própria guia em vez de
+  // somar na mesma. Agora todo o upsert roda atomicamente dentro do banco
+  // (migração 068, função upsert_encargo_consolidado), que serializa
+  // chamadas concorrentes pra MESMA guia com um advisory lock — a segunda
+  // chamada só prossegue depois que a primeira já commitou.
   const upsertEncargoConsolidado = async (category: string, competenciaRef: string, valorAdicional: number, dueDate: string) => {
-    const { data: existentes } = await supabase
-      .from('transactions')
-      .select('*')
-      .eq('category', category)
-      .eq('due_date', dueDate)
-      .neq('status', 'Pago')
-      .limit(1)
-    const existente = existentes?.[0] ? fromTransactionRow(existentes[0]) : undefined
-    if (existente) {
-      updateTransaction.mutate({
-        ...existente,
-        value: existente.value + valorAdicional,
-        description: `${category} — Competência ${competenciaRef} (consolidado)`,
-      })
-    } else {
-      addTransactions.mutate([{
-        type: 'Pagar',
-        category,
-        description: `${category} — Competência ${competenciaRef} (consolidado)`,
-        value: valorAdicional,
-        dueDate,
-        paymentMethod: 'Boleto',
-        status: 'Pendente',
-      }])
-    }
+    const { error } = await supabase.rpc('upsert_encargo_consolidado', {
+      p_category: category,
+      p_due_date: dueDate,
+      p_valor: valorAdicional,
+      p_description: `${category} — Competência ${competenciaRef} (consolidado)`,
+    })
+    if (error) throw error
+    await queryClient.invalidateQueries({ queryKey: ['transactions'] })
   }
 
   return (

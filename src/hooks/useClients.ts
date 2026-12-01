@@ -85,6 +85,20 @@ async function syncMensalidadeTransactions(userId: string, client: Client): Prom
   return { criadas: txs.length, canceladas }
 }
 
+// Só estes campos afetam o cálculo de buildMensalidadeTransactions — usado
+// por updateClient (ver CORREÇÃO DE BUG abaixo) pra decidir se precisa
+// mesmo reconstruir as parcelas pendentes de mensalidade, ou se a edição
+// foi em outro campo qualquer (telefone, endereço, CNPJ...) sem nenhuma
+// relação com elas.
+const CAMPOS_MENSALIDADE: (keyof Client)[] = [
+  'isMensalista', 'valorMensalidade', 'periodoMeses', 'diaVencimento',
+  'dataInicioPagamento', 'dataInicioContrato', 'dataCadastro',
+]
+
+function camposMensalidadeMudaram(antigo: Client, novo: Client): boolean {
+  return CAMPOS_MENSALIDADE.some((campo) => antigo[campo] !== novo[campo])
+}
+
 export function useClients() {
   const { user } = useAuth()
   const queryClient = useQueryClient()
@@ -133,6 +147,18 @@ export function useClients() {
   const updateClient = useMutation({
     mutationFn: async (client: Client) => {
       if (!user) throw new Error('Usuário não autenticado')
+      // CORREÇÃO DE BUG (achado da auditoria): syncMensalidadeTransactions
+      // apaga e recria TODAS as parcelas pendentes de mensalidade — antes
+      // isso rodava incondicionalmente em qualquer edição do cliente,
+      // mesmo editando só o telefone. Se o usuário tivesse ajustado
+      // manualmente a data/valor de uma parcela ainda pendente (negociação
+      // pontual com o cliente), essa edição revertia o ajuste em silêncio.
+      // Busca o estado ANTES da atualização pra comparar só os campos que
+      // de fato entram no cálculo (CAMPOS_MENSALIDADE) — só resincroniza
+      // se algum deles realmente mudou.
+      const { data: antigoRow } = await supabase.from('clients').select('*').eq('id', client.id).single()
+      const antigo = antigoRow ? fromClientRow(antigoRow) : null
+
       const { data, error } = await supabase
         .from('clients')
         .update(toClientInsert(client, client.userId))
@@ -141,6 +167,10 @@ export function useClients() {
         .single()
       if (error) throw error
       const updated = fromClientRow(data)
+
+      if (antigo && !camposMensalidadeMudaram(antigo, updated)) {
+        return { updated, parcelas: 0 }
+      }
       const { criadas } = await syncMensalidadeTransactions(user.id, updated)
       return { updated, parcelas: criadas }
     },

@@ -60,7 +60,7 @@ import { parseFlexibleNumber, compararNumeroItem, normalizarNumeroItem } from '.
 import { CATEGORIAS_CHECKLIST, mapearCamposDaAnalise, mapearItensDaAnalise, somarValorLicitado, mensagemAmigavelErroAnalise } from '../lib/analiseEdital'
 import { useToast } from '../hooks/useToast'
 import { CERT_CONFIG } from '../types/domain'
-import type { AnaliseEdital, AttachedFile, Bidding, BiddingChecklistItem, BiddingEtapa, BiddingItem, BiddingStatus, Client } from '../types/domain'
+import type { AnaliseEdital, AttachedFile, Bidding, BiddingChecklistItem, BiddingEtapa, BiddingItem, BiddingStatus, Client, ClientDocument } from '../types/domain'
 
 const ETAPAS_TRILHA: BiddingEtapa[] = [
   'Análise de Edital',
@@ -2657,7 +2657,7 @@ export default function LicitacaoPage() {
   // antes — é reversível e não arrasta nenhum outro dado junto.
   const { estaPendente: itemPendenteDeExclusao, iniciarExclusao: iniciarExclusaoItem, toast: toastExclusaoItem } = useUndoableDelete<BiddingChecklistItem>()
   const { analisar: analisarAnexosDeclaracao } = useDeclaracaoAnexos(bidding?.id)
-  const { documents: clientDocs, uploadAndSave: uploadClientDoc } = useClientDocuments(bidding?.clientId)
+  const { documents: clientDocs, uploadAndSave: uploadClientDoc, deleteDocument: deleteClientDoc } = useClientDocuments(bidding?.clientId)
   const { atestados, addAtestado } = useAtestados(bidding?.clientId)
   const clienteDaLicitacao = clients.find((c) => c.id === bidding?.clientId)
   const { buscando, errosBusca, avisosBusca, buscarAutomatico, limparAviso, limparErro } = useBuscaCertidaoAutomatica(bidding?.clientId, clienteDaLicitacao?.cnpj ?? undefined, podeEditar)
@@ -2771,6 +2771,7 @@ export default function LicitacaoPage() {
   const [atestadoFileSelecionado, setAtestadoFileSelecionado] = useState<File | null>(null)
   const [mostrarDownloadModal, setMostrarDownloadModal] = useState(false)
   const [confirmandoExclusaoEdital, setConfirmandoExclusaoEdital] = useState(false)
+  const [excluindoEdital, setExcluindoEdital] = useState(false)
   const [itemMarcandoNaoAplicavel, setItemMarcandoNaoAplicavel] = useState<BiddingChecklistItem | null>(null)
   const [justificativaNaoAplicavel, setJustificativaNaoAplicavel] = useState('')
 
@@ -2805,17 +2806,45 @@ export default function LicitacaoPage() {
   // IA) fica errado junto e precisa sumir também. Itens de checklist
   // adicionados manualmente (origem='manual') não têm relação com qual
   // edital foi analisado, então ficam intactos.
-  const handleExcluirEdital = () => {
+  //
+  // CORREÇÃO DE BUG (achado da auditoria): antes, o modal fechava na hora
+  // (setConfirmandoExclusaoEdital(false) fora do onSuccess) sem esperar a
+  // exclusão terminar — se deleteAnexo falhasse, o usuário via o diálogo
+  // sumir como se tivesse dado certo, sem nenhum aviso. E nenhuma das 4
+  // limpezas encadeadas tinha onError, então uma falha isolada (rede) numa
+  // delas deixava itens "fantasmas" do PDF errado sem avisar ninguém. Agora
+  // espera a exclusão do PDF confirmar antes de fechar, e reporta por nome
+  // qual limpeza eventualmente falhar, em vez de engolir o erro.
+  const handleExcluirEdital = async () => {
     if (!edital) return
-    deleteAnexo.mutate(edital, {
-      onSuccess: () => {
-        limparAnalise.mutate()
-        limparExtracaoItens.mutate()
-        limparAnaliseJuridica.mutate()
-        limparItensIA.mutate()
-      },
-    })
+    setExcluindoEdital(true)
+    try {
+      await deleteAnexo.mutateAsync(edital)
+    } catch (err) {
+      setExcluindoEdital(false)
+      showToast(`Erro ao excluir o edital: ${err instanceof Error ? err.message : String(err)}`, 'error')
+      return
+    }
     setConfirmandoExclusaoEdital(false)
+
+    const limpezas: [string, () => Promise<unknown>][] = [
+      ['análise de edital', () => limparAnalise.mutateAsync()],
+      ['itens extraídos', () => limparExtracaoItens.mutateAsync()],
+      ['análise jurídica', () => limparAnaliseJuridica.mutateAsync()],
+      ['itens de checklist sugeridos pela IA', () => limparItensIA.mutateAsync()],
+    ]
+    const falhas: string[] = []
+    for (const [nome, limpar] of limpezas) {
+      try {
+        await limpar()
+      } catch {
+        falhas.push(nome)
+      }
+    }
+    setExcluindoEdital(false)
+    if (falhas.length > 0) {
+      showToast(`O PDF foi excluído, mas não foi possível limpar: ${falhas.join(', ')}. Abra de novo e tente excluir, ou revise manualmente.`, 'error')
+    }
   }
 
   // Detecta um item de "Atestado de Capacidade Técnica" pela descrição —
@@ -2927,22 +2956,43 @@ export default function LicitacaoPage() {
       // preso em "faltando" pra sempre, mesmo com o arquivo já salvo.
       await updateItem.mutateAsync({ ...item, clientDocumentId: novoId, atendido: true })
 
+      // CORREÇÃO DE BUG (achado da auditoria): antes, uma falha no meio do
+      // loop (ex: no addItem do 2º arquivo) abortava os arquivos restantes
+      // sem dizer quantos realmente entraram, e o documento já salvo pro
+      // arquivo que falhou ficava órfão (sem nenhum item de checklist
+      // apontando pra ele). Agora cada arquivo extra é isolado: se o
+      // addItem falhar, desfaz o upload desse arquivo específico
+      // (deleteDocument) e segue tentando os demais, em vez de abortar tudo
+      // e esconder o que deu certo.
+      const falhas: string[] = []
       for (const extra of extras) {
-        const { id: extraId } = await uploadClientDoc.mutateAsync({
-          file: extra, tipo: 'manual', nome: extra.name, pasta: item.categoria || 'Documentos Gerais',
-        })
-        await addItem.mutateAsync({
-          numeroEdital: item.numeroEdital,
-          descricao: item.descricao,
-          categoria: item.categoria,
-          obrigatorio: item.obrigatorio,
-          origem: item.origem === 'ia' ? 'ia' : 'manual',
-          clientDocumentId: extraId,
-          atendido: true,
-        })
+        try {
+          const { id: extraId, path } = await uploadClientDoc.mutateAsync({
+            file: extra, tipo: 'manual', nome: extra.name, pasta: item.categoria || 'Documentos Gerais',
+          })
+          try {
+            await addItem.mutateAsync({
+              numeroEdital: item.numeroEdital,
+              descricao: item.descricao,
+              categoria: item.categoria,
+              obrigatorio: item.obrigatorio,
+              origem: item.origem === 'ia' ? 'ia' : 'manual',
+              clientDocumentId: extraId,
+              atendido: true,
+            })
+          } catch (err) {
+            await deleteClientDoc.mutateAsync({ id: extraId, storagePath: path } as ClientDocument).catch(() => {})
+            throw err
+          }
+        } catch (err) {
+          falhas.push(`${extra.name} (${err instanceof Error ? err.message : String(err)})`)
+        }
       }
 
-      if (extras.length > 0) {
+      const enviados = files.length - falhas.length
+      if (falhas.length > 0) {
+        showToast(`${enviados} de ${files.length} arquivos enviados. Falharam: ${falhas.join('; ')}. Tente selecionar só esses de novo.`, 'error')
+      } else if (extras.length > 0) {
         showToast(`${files.length} arquivos enviados — este item virou ${files.length} linhas no checklist, uma por documento.`, 'success')
       }
       setItemAbertoId(null)
@@ -3768,7 +3818,7 @@ export default function LicitacaoPage() {
         description="Isso também apaga a Análise de Edital, a Análise Jurídica e os itens de checklist sugeridos pela IA a partir deste PDF (os itens que você adicionou manualmente continuam). A tabela de Itens/Lotes da licitação (usada na Proposta Readequada) NÃO é apagada automaticamente — se o PDF errado já tinha gerado itens, revise ou use “Puxar Itens” de novo depois de enviar o PDF certo. Use quando o PDF enviado estiver errado."
         confirmLabel="Excluir tudo"
         danger
-        isLoading={deleteAnexo.isPending}
+        isLoading={excluindoEdital}
         onCancel={() => setConfirmandoExclusaoEdital(false)}
         onConfirm={handleExcluirEdital}
       />

@@ -105,6 +105,13 @@ function translateAuthError(message: string): string {
     'User already registered': 'Este e-mail já está cadastrado.',
     'Password should be at least 6 characters': 'A senha precisa ter pelo menos 6 caracteres.',
     'Email not confirmed': 'Confirme seu e-mail antes de entrar.',
+    'Email rate limit exceeded': 'Muitas tentativas em pouco tempo. Aguarde alguns minutos e tente de novo.',
   }
-  return map[message] ?? message
+  if (map[message]) return map[message]
+  if (/you can only request this after/i.test(message)) return 'Aguarde alguns segundos antes de tentar de novo.'
+  // CORREÇÃO DE BUG (achado da auditoria): mensagem não mapeada do
+  // Supabase (geralmente em inglês, ex: erro de rede/rate limit/token
+  // inválido) não deve vazar crua pro usuário final — cai num texto
+  // genérico em português em vez disso.
+  return 'Não foi possível completar a operação. Tente novamente em alguns instantes.'
 }

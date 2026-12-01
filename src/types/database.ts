@@ -2852,6 +2852,10 @@ export type Database = {
         Args: { ferramenta: string; nivel_minimo: string; usuario_id: string }
         Returns: boolean
       }
+      upsert_encargo_consolidado: {
+        Args: { p_category: string; p_description: string; p_due_date: string; p_valor: number }
+        Returns: Database["public"]["Tables"]["transactions"]["Row"]
+      }
     }
     Enums: {
       [_ in never]: never
