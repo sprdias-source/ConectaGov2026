@@ -3,7 +3,7 @@ import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   ArrowLeft, FileText, Upload, Plus, Trash2, CheckCircle2, Circle, Download, Eye,
   AlertCircle, Loader2, Sparkles, Award, Check, History, ChevronDown, ChevronUp,
-  ClipboardList, Gavel, Wallet, Send, CircleDot, FileSignature, Info, Activity, RefreshCw, Wand2,
+  ClipboardList, Gavel, Wallet, Send, CircleDot, FileSignature, FileCheck2, Info, Activity, RefreshCw, Wand2,
   Paperclip, FolderDown, X, FileSpreadsheet, ScrollText, Copy, Printer, Calculator, Ban, RotateCcw, Archive, Lock, ClipboardPaste,
 } from 'lucide-react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -77,7 +77,8 @@ const ABAS = [
   { key: 'checklist', label: 'Checklist & Habilitação', icon: ClipboardList },
   { key: 'proposta-inicial', label: 'Cadastrar Proposta', icon: FileSpreadsheet },
   { key: 'precificacao', label: 'Precificação', icon: Calculator },
-  { key: 'proposta', label: 'Proposta Readequada', icon: Wallet },
+  { key: 'proposta', label: 'Readequar Proposta', icon: Wallet },
+  { key: 'proposta-readequada', label: 'Proposta Readequada', icon: FileCheck2 },
   { key: 'documentos', label: 'Documentos de Habilitação', icon: FileSignature },
   { key: 'documentos-processo', label: 'Documentos do Processo', icon: Archive },
   { key: 'sessao', label: 'Sessão Ao Vivo', icon: Activity },
@@ -519,7 +520,8 @@ function HistoricoVersoes({ biddingId }: { biddingId: string }) {
 
 // Cadastro da PROPOSTA INICIAL — a que sobe no Portal de Compras Públicas
 // ANTES da sessão de disputa começar, diferente da Proposta Readequada
-// (AbaProposta logo abaixo), que é o valor final depois de ganhar.
+// (AbaReadequarProposta/AbaPropostaReadequada logo abaixo), que é o valor
+// final depois de ganhar.
 //
 // O modelo que o Portal gera pra cada processo já vem com as colunas
 // "Não edite" (Processo, ID, [Lote,] Item, Produto, Quantidade)
@@ -892,7 +894,99 @@ function extrairLogradouroPreview(endereco: string, bairro: string | null | unde
   return texto.replace(regex, '').trim() || texto
 }
 
-function AbaProposta({ bidding }: { bidding: Bidding }) {
+function textoAberturaPadraoProposta(bidding: Bidding): string {
+  return `Ao órgão licitante ${bidding.orgao ?? '—'}, apresentamos nossa proposta comercial referente ao ${bidding.modalidade} nº ${bidding.numeroEdital ?? '—'}, conforme planilha abaixo:`
+}
+
+function textoFechamentoPadraoProposta(bidding: Bidding): string {
+  return [
+    'Nos preços indicados acima estão incluídos, além dos produtos, todos os custos, benefícios, encargos, tributos e demais contribuições pertinentes.',
+    'Declaramos conhecer a legislação de referência desta licitação e que os produtos serão fornecidos de acordo com as condições estabelecidas neste Edital, o que conhecemos e aceitamos em todos os termos, inclusive quanto ao pagamento e outros.',
+    `Esta proposta é válida por ${formatarValidadeTexto(bidding.diasValidadeProposta)}, a contar da data de sua apresentação.`,
+    'Cumpre informar, ainda, que foram examinados os documentos da licitação, estando a empresa inteirada dos mesmos para elaboração da presente proposta.',
+  ].join('\n\n')
+}
+
+type LinhaPreviewProposta = { tipo: 'item'; item: Partial<BiddingItem> & { id: string } } | { tipo: 'subtotal'; lote: string; total: number }
+
+// Mesmo agrupamento por lote (com subtotal) usado em gerar-proposta e
+// gerar-proposta-pdf — usado tanto pela prévia editável (aba Readequar
+// Proposta) quanto pela prévia de conferência somente leitura (aba Proposta
+// Readequada), pra garantir que as duas sempre mostrem exatamente o que o
+// documento gerado mostra. Itens sem id (recém-adicionados, ainda não
+// salvos) ficam de fora — a prévia de uma proposta não tem sentido pra um
+// item que nem chegou a ser gravado ainda.
+function buildLinhasPreviewProposta(itensBase: Partial<BiddingItem>[], porLote: boolean) {
+  const itensGanhos = itensBase.some((i) => i.ganhou) ? itensBase.filter((i) => i.ganhou) : itensBase
+  const ordenados = [...itensGanhos].sort((a, b) =>
+    compararNumeroItem(a.lote || a.numeroItem || '', b.lote || b.numeroItem || '') || compararNumeroItem(a.numeroItem || '', b.numeroItem || '')
+  )
+  const linhas: LinhaPreviewProposta[] = []
+  let totalGeral = 0
+  let loteAtual: string | null = null
+  let totalLote = 0
+  for (const item of ordenados) {
+    if (!item.id) continue
+    const identificador = porLote ? (item.lote || '—') : (item.numeroItem || '')
+    if (porLote && identificador !== loteAtual) {
+      if (loteAtual !== null) linhas.push({ tipo: 'subtotal', lote: loteAtual, total: totalLote })
+      loteAtual = identificador
+      totalLote = 0
+    }
+    const valorUnit = item.valorUnitarioOfertado ?? item.valorUnitarioLicitado ?? 0
+    const valorTotalItem = (item.quantidade ?? 0) * valorUnit
+    totalLote += valorTotalItem
+    totalGeral += valorTotalItem
+    linhas.push({ tipo: 'item', item: item as Partial<BiddingItem> & { id: string } })
+  }
+  if (porLote && loteAtual !== null) linhas.push({ tipo: 'subtotal', lote: loteAtual, total: totalLote })
+  return { linhas, total: totalGeral }
+}
+
+const CAMPOS_DIFF_ITEM: { chave: keyof BiddingItem; rotulo: string; formatar?: (v: unknown) => string }[] = [
+  { chave: 'descricao', rotulo: 'Descrição' },
+  { chave: 'unidade', rotulo: 'Unidade' },
+  { chave: 'quantidade', rotulo: 'Quantidade' },
+  { chave: 'marca', rotulo: 'Marca' },
+  { chave: 'referencia', rotulo: 'Modelo' },
+  { chave: 'valorUnitarioOfertado', rotulo: 'Vl. Unit. Ofertado', formatar: (v) => (v == null ? '—' : formatBRL(v as number)) },
+  { chave: 'ganhou', rotulo: 'Ganhou?', formatar: (v) => (v ? 'Sim' : 'Não') },
+]
+
+// Resumo em texto do que muda entre o que está salvo e a edição pendente —
+// alimenta o modal de confirmação do botão Salvar único da aba Readequar
+// Proposta (achado da simulação com o usuário: "o sistema se perdendo"
+// editando sem noção clara do que já tinha sido gravado).
+function diffItensPendentes(itensSalvos: BiddingItem[], pendentes: Partial<BiddingItem>[]): string[] {
+  const porId = new Map(itensSalvos.map((i) => [i.id, i]))
+  const idsNoPendente = new Set<string>()
+  const diffs: string[] = []
+  pendentes.forEach((d, idx) => {
+    const rotuloItem = `Item ${d.numeroItem ?? idx + 1}`
+    if (d.id) idsNoPendente.add(d.id)
+    const salvo = d.id ? porId.get(d.id) : undefined
+    if (!salvo) { diffs.push(`${rotuloItem} — novo item: "${d.descricao || '(sem descrição)'}"`); return }
+    for (const campo of CAMPOS_DIFF_ITEM) {
+      const antes = salvo[campo.chave]
+      const depois = (d as Record<string, unknown>)[campo.chave]
+      const iguais = campo.chave === 'ganhou' ? !!antes === !!depois : (antes ?? '') === (depois ?? '')
+      if (iguais) continue
+      const fmt = campo.formatar ?? ((v: unknown) => (v === '' || v == null ? '—' : String(v)))
+      diffs.push(`${rotuloItem} — ${campo.rotulo}: ${fmt(antes)} → ${fmt(depois)}`)
+    }
+  })
+  itensSalvos.forEach((s) => {
+    if (!idsNoPendente.has(s.id)) diffs.push(`Item ${s.numeroItem} — removido`)
+  })
+  return diffs
+}
+
+// Aba "Readequar Proposta" — o trabalho de ajustar os itens realmente
+// ofertados/ganhos, o rateio e (no Plano B) o texto/dados bancários da
+// proposta. Separada de "Proposta Readequada" (geração do documento final),
+// que é a aba seguinte — mesma licitação, mesmos itens, mas duas
+// preocupações bem diferentes que antes viviam espremidas numa aba só.
+function AbaReadequarProposta({ bidding }: { bidding: Bidding }) {
   const { items, isLoading, salvarRateio, sincronizarItens } = useBiddingItemsDaLicitacao(bidding.id)
   const { nivel, carregando: carregandoPermissao } = usePermissaoFerramenta('licitacoes')
   const podeEditar = nivel === 'edicao' && !carregandoPermissao
@@ -904,58 +998,18 @@ function AbaProposta({ bidding }: { bidding: Bidding }) {
   const client = clients.find((c) => c.id === bidding.clientId)
   const { showToast } = useToast()
 
-  // Auto-contido (mesmo padrão de AbaCadastrarProposta): busca os anexos
-  // desta licitação direto, em vez de receber por prop — "Proposta
-  // Readequada" veio de Documentos Finais pra cá, porque é aqui que faz
-  // sentido acessá-la (é aqui que se mexe nos valores/itens da proposta).
-  const { files: anexosProposta, uploadFile: uploadAnexoProposta, deleteFile: deleteAnexoProposta, recategorizarFile: recategorizarAnexoProposta, getDownloadUrl: getAnexoUrlProposta } = useAttachedFiles('licitacao', bidding.id)
-  const propostaReadequada = anexosProposta.find((f) => f.category === 'Proposta Readequada')
-  // Versões que já foram "arquivadas" em vez de excluídas — ver
-  // guardarVersaoAnterior (toggle manual em gerarWord) e
-  // handleImportarPropostaAssinada (sempre arquiva, automático).
-  const versoesAnterioresProposta = anexosProposta
-    .filter((f) => f.category === 'Proposta Readequada (versão anterior)')
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-  const [guardarVersaoAnterior, setGuardarVersaoAnterior] = useState(false)
+  const statusProposta: 'rascunho' | 'assinado' = bidding.propostaReadequadaAssinadaEm ? 'assinado' : 'rascunho'
 
-  const [gerandoDocx, setGerandoDocx] = useState<'novo' | 'ajustado' | null>(null)
-  const [erroDocx, setErroDocx] = useState<string | null>(null)
-  const [gerandoPdfProposta, setGerandoPdfProposta] = useState(false)
-  const [erroPdfProposta, setErroPdfProposta] = useState<string | null>(null)
-  const [pdfPropostaPreview, setPdfPropostaPreview] = useState<{ url: string; nome: string } | null>(null)
-  const [enviandoPropostaAssinada, setEnviandoPropostaAssinada] = useState(false)
-
-  // CORREÇÃO DE BUG (achado da perícia): a prévia do PDF só era invalidada
-  // ao gerar um Word novo — editar um item direto na tabela da prévia, mudar
-  // texto/dados bancários (Salvar Alterações) ou importar a proposta já
-  // assinada não limpavam `pdfPropostaPreview`, então "Baixar PDF" e o
-  // iframe continuavam mostrando/baixando a prévia antiga, com dados
-  // diferentes do que foi realmente salvo (ou já assinado) depois.
-  const invalidarPdfPreview = () => {
-    setPdfPropostaPreview((atual) => {
-      if (atual) URL.revokeObjectURL(atual.url)
-      return null
-    })
-  }
-
-  // Texto editável que entra no Word e no PDF gerados (abertura antes da
-  // tabela de itens, fechamento depois). Pré-preenchido com o mesmo texto
-  // padrão que as functions usariam, pra não começar em branco.
-  const textoAberturaPadrao = `Ao órgão licitante ${bidding.orgao ?? '—'}, apresentamos nossa proposta comercial referente ao ${bidding.modalidade} nº ${bidding.numeroEdital ?? '—'}, conforme planilha abaixo:`
-  const textoFechamentoPadrao = [
-    'Nos preços indicados acima estão incluídos, além dos produtos, todos os custos, benefícios, encargos, tributos e demais contribuições pertinentes.',
-    'Declaramos conhecer a legislação de referência desta licitação e que os produtos serão fornecidos de acordo com as condições estabelecidas neste Edital, o que conhecemos e aceitamos em todos os termos, inclusive quanto ao pagamento e outros.',
-    `Esta proposta é válida por ${formatarValidadeTexto(bidding.diasValidadeProposta)}, a contar da data de sua apresentação.`,
-    'Cumpre informar, ainda, que foram examinados os documentos da licitação, estando a empresa inteirada dos mesmos para elaboração da presente proposta.',
-  ].join('\n\n')
+  const textoAberturaPadrao = textoAberturaPadraoProposta(bidding)
+  const textoFechamentoPadrao = textoFechamentoPadraoProposta(bidding)
   const [textoAbertura, setTextoAbertura] = useState(bidding.propostaTextoAbertura ?? textoAberturaPadrao)
   const [textoFechamento, setTextoFechamento] = useState(bidding.propostaTextoFechamento ?? textoFechamentoPadrao)
   const textoPropostaMudou = textoAbertura !== (bidding.propostaTextoAbertura ?? textoAberturaPadrao) || textoFechamento !== (bidding.propostaTextoFechamento ?? textoFechamentoPadrao)
 
   // Dados bancários da proposta: nascem do cadastro do cliente, mas podem
-  // ser sobrescritos só nesta licitação (mesmo mecanismo do texto de
-  // abertura/fechamento acima) — pro cliente poder receber esta proposta
-  // específica numa conta diferente da cadastrada, sem mexer no cadastro.
+  // ser sobrescritos só nesta licitação — pro cliente poder receber esta
+  // proposta específica numa conta diferente da cadastrada, sem mexer no
+  // cadastro.
   const bancoNomePadrao = client?.bancoNome ?? ''
   const bancoAgenciaPadrao = client?.bancoAgencia ?? ''
   const bancoContaPadrao = client?.bancoConta ?? ''
@@ -966,143 +1020,62 @@ function AbaProposta({ bidding }: { bidding: Bidding }) {
     || bancoAgencia !== (bidding.propostaBancoAgencia ?? bancoAgenciaPadrao)
     || bancoConta !== (bidding.propostaBancoConta ?? bancoContaPadrao)
 
-  const handleTextoAberturaChange = (v: string) => { setTextoAbertura(v) }
-  const handleTextoFechamentoChange = (v: string) => { setTextoFechamento(v) }
-  const handleBancoNomeChange = (v: string) => { setBancoNome(v) }
-  const handleBancoAgenciaChange = (v: string) => { setBancoAgencia(v) }
-  const handleBancoContaChange = (v: string) => { setBancoConta(v) }
+  // CORREÇÃO DE BUG (achado do usuário: "o sistema se perdendo"): itens não
+  // têm mais autosave debounçado — ficam pendentes aqui até o usuário
+  // confirmar em "Salvar" (handleConfirmarSalvar), com um resumo do que
+  // mudou. O ref ainda existe só pra garantir que uma edição feita bem na
+  // hora de trocar de aba não se perca em silêncio (ver useEffect de
+  // cleanup logo abaixo — mesma rede de segurança de antes).
+  const pendenteRef = useRef<Partial<BiddingItem>[] | null>(null)
+  const [itensPendentes, setItensPendentes] = useState<Partial<BiddingItem>[] | null>(null)
 
-  const handleSalvarTextoProposta = () => {
-    invalidarPdfPreview()
-    updateBidding.mutate(
-      {
-        bidding: {
-          ...bidding,
-          propostaTextoAbertura: textoAbertura,
-          propostaTextoFechamento: textoFechamento,
-          propostaBancoNome: bancoNome || null,
-          propostaBancoAgencia: bancoAgencia || null,
-          propostaBancoConta: bancoConta || null,
-        },
-        items: [],
-      },
-      { onError: (err) => showToast(`Erro ao salvar: ${err instanceof Error ? err.message : String(err)}`, 'error') }
-    )
+  const handleItemsChange = (novosItems: Partial<BiddingItem>[]) => {
+    pendenteRef.current = novosItems
+    setItensPendentes(novosItems)
   }
 
-  const handleAbrirAnexoProposta = async (anexo: { storagePath: string }) => {
-    try {
-      const url = await getAnexoUrlProposta(anexo.storagePath)
-      window.open(url, '_blank')
-    } catch (err) {
-      showToast(`Erro ao abrir o arquivo: ${err instanceof Error ? err.message : String(err)}`, 'error')
+  useEffect(() => {
+    return () => {
+      if (pendenteRef.current) sincronizarItens.mutate(pendenteRef.current)
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // A tabela de itens e a prévia editável do Plano B compartilham a MESMA
+  // lista pendente, pra editar numa refletir na hora na outra, sem esperar
+  // nenhum salvamento (mesma ideia de itensEfetivos já usada antes).
+  const itensEfetivos = itensPendentes ?? items
+
+  const handleAlterarItemPreview = (id: string, patch: Partial<BiddingItem>) => {
+    handleItemsChange(itensEfetivos.map((it) => (it.id === id ? { ...it, ...patch } : it)))
   }
 
-  // Gera o .docx a partir dos itens/valores atuais da licitação e do texto
-  // de abertura/fechamento — usada tanto por "Gerar Word" (mantém o texto
-  // editado na tela — é a geração normal, a partir da prévia) quanto por
-  // "Gerar Proposta Novamente" (reseta o texto pro padrão antes de gerar,
-  // um recomeço do zero — só pra corrigir bug/bagunça, não é o caminho
-  // principal). As duas sempre reiniciam o ciclo de assinatura (assinada
-  // volta pra null): mesmo em cima de uma versão já assinada, gerar de novo
-  // é sempre uma versão nova que ainda não foi importada assinada.
-  const gerarWord = async (opts: { resetarTexto: boolean }) => {
-    setGerandoDocx(opts.resetarTexto ? 'novo' : 'ajustado')
-    setErroDocx(null)
+  const savedById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])
+  const diffsItens = useMemo(() => (itensPendentes ? diffItensPendentes(items, itensPendentes) : []), [items, itensPendentes])
+  const diffsPlanoB = [
+    ...(bancoPropostaMudou ? ['Dados bancários da proposta (Plano B)'] : []),
+    ...(textoPropostaMudou ? ['Texto de abertura/fechamento (Plano B)'] : []),
+  ]
+  const todosDiffs = [...diffsItens, ...diffsPlanoB]
+  const temPendencias = todosDiffs.length > 0
+  const MAX_DIFFS_NA_LISTA = 12
+  const descricaoConfirmacaoSalvar = todosDiffs.length === 0 ? '' :
+    `Você alterou o seguinte, ainda não salvo: ${todosDiffs.slice(0, MAX_DIFFS_NA_LISTA).join('; ')}${todosDiffs.length > MAX_DIFFS_NA_LISTA ? `; e mais ${todosDiffs.length - MAX_DIFFS_NA_LISTA} alteração(ões)` : ''}. Tem certeza que quer salvar?`
+
+  const [confirmandoSalvar, setConfirmandoSalvar] = useState(false)
+  const [salvandoTudo, setSalvandoTudo] = useState(false)
+  const [planoBAberto, setPlanoBAberto] = useState(false)
+
+  const handleConfirmarSalvar = async () => {
+    setSalvandoTudo(true)
     try {
-      await flushItensPendentes()
-      const atualizacaoBidding: Partial<Bidding> = { propostaReadequadaAssinadaEm: null }
-      if (opts.resetarTexto) {
-        atualizacaoBidding.propostaTextoAbertura = null
-        atualizacaoBidding.propostaTextoFechamento = null
-        atualizacaoBidding.propostaBancoNome = null
-        atualizacaoBidding.propostaBancoAgencia = null
-        atualizacaoBidding.propostaBancoConta = null
-      } else {
-        atualizacaoBidding.propostaTextoAbertura = textoAbertura
-        atualizacaoBidding.propostaTextoFechamento = textoFechamento
-        atualizacaoBidding.propostaBancoNome = bancoNome || null
-        atualizacaoBidding.propostaBancoAgencia = bancoAgencia || null
-        atualizacaoBidding.propostaBancoConta = bancoConta || null
+      if (itensPendentes) {
+        const dados = pendenteRef.current
+        pendenteRef.current = null
+        setItensPendentes(null)
+        if (dados) await sincronizarItens.mutateAsync(dados)
       }
-      await updateBidding.mutateAsync({ bidding: { ...bidding, ...atualizacaoBidding }, items: [] })
-      if (opts.resetarTexto) {
-        setTextoAbertura(textoAberturaPadrao)
-        setTextoFechamento(textoFechamentoPadrao)
-        setBancoNome(bancoNomePadrao)
-        setBancoAgencia(bancoAgenciaPadrao)
-        setBancoConta(bancoContaPadrao)
-      }
-
-      const { data: { session } } = await supabase.auth.getSession()
-      const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL
-      const res = await fetch(`${SUPABASE_URL}/functions/v1/gerar-proposta`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session?.access_token}` },
-        body: JSON.stringify({ clientId: bidding.clientId, biddingId: bidding.id, tipo: 'readequada' }),
-      })
-      const resultado = await res.json()
-      if (!res.ok || resultado.error) throw new Error(resultado.error || 'Erro desconhecido ao gerar a proposta')
-
-      const bytes = Uint8Array.from(atob(resultado.fileBase64), (c) => c.charCodeAt(0))
-      const blob = new Blob([bytes], { type: resultado.mimeType })
-      // CORREÇÃO DE BUG (achado da perícia): usar `propostaReadequada` (do
-      // cache do React Query, carregado quando a página abriu) deixava uma
-      // janela de condição de corrida — se duas abas gerassem a Proposta
-      // Readequada quase ao mesmo tempo, as duas capturavam o mesmo
-      // "arquivo antigo" e cada uma arquivava/apagava por cima da outra,
-      // deixando um anexo órfão (nem "atual" nem em "versões anteriores").
-      // Reler direto do banco bem antes de decidir o que arquivar encurta
-      // bastante essa janela (de "quando a página abriu" pra "agora mesmo").
-      const { data: anexosAtuais } = await supabase
-        .from('attached_files')
-        .select('*')
-        .eq('entity_type', 'licitacao')
-        .eq('entity_id', bidding.id)
-        .eq('category', 'Proposta Readequada')
-        .order('created_at', { ascending: false })
-        .limit(1)
-      const arquivoAntigo = anexosAtuais && anexosAtuais.length > 0 ? fromFileRow(anexosAtuais[0]) : null
-      const file = new File([blob], resultado.fileName || 'proposta-readequada.docx', { type: resultado.mimeType })
-      await uploadAnexoProposta.mutateAsync({ file, category: 'Proposta Readequada' })
-      if (arquivoAntigo) {
-        // Com o toggle "Guardar versão anterior" ligado, a versão que
-        // estava aqui antes não é excluída — só recategorizada, pra ficar
-        // disponível em "Versões anteriores" (útil quando essa geração é
-        // pra refletir um item novo assumido de outro fornecedor
-        // inabilitado, por exemplo, e vale guardar o que foi enviado antes).
-        if (guardarVersaoAnterior) {
-          await recategorizarAnexoProposta.mutateAsync({ file: arquivoAntigo, novaCategoria: 'Proposta Readequada (versão anterior)' })
-        } else {
-          await deleteAnexoProposta.mutateAsync(arquivoAntigo)
-        }
-      }
-      invalidarPdfPreview()
-    } catch (err) {
-      setErroDocx(err instanceof Error ? err.message : String(err))
-    } finally {
-      setGerandoDocx(null)
-    }
-  }
-
-  // Ação principal: gera o Word a partir da prévia atual (mantém o texto
-  // editado na tela).
-  const handleGerarWord = () => gerarWord({ resetarTexto: false })
-  // Ação secundária/de recuperação: reseta tudo pro padrão e gera do zero —
-  // só pra quando alguma edição bagunçou o texto e é mais fácil recomeçar.
-  const handleGerarPropostaNovamente = () => gerarWord({ resetarTexto: true })
-
-  // PDF gerado direto dos dados da licitação (não a partir do .docx acima
-  // — ver comentário em supabase/functions/gerar-proposta-pdf/index.ts) —
-  // fica só na memória do navegador pra prévia/download, não é salvo no
-  // Storage até a hora de anexar a versão assinada.
-  const handleGerarPdfProposta = async () => {
-    setGerandoPdfProposta(true)
-    setErroPdfProposta(null)
-    try {
-      await flushItensPendentes()
-      if (textoPropostaMudou || bancoPropostaMudou) {
+      if (bancoPropostaMudou || textoPropostaMudou) {
         await updateBidding.mutateAsync({
           bidding: {
             ...bidding,
@@ -1115,147 +1088,14 @@ function AbaProposta({ bidding }: { bidding: Bidding }) {
           items: [],
         })
       }
-      const { data: { session } } = await supabase.auth.getSession()
-      const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL
-      const res = await fetch(`${SUPABASE_URL}/functions/v1/gerar-proposta-pdf`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session?.access_token}` },
-        body: JSON.stringify({ clientId: bidding.clientId, biddingId: bidding.id }),
-      })
-      const resultado = await res.json()
-      if (!res.ok || resultado.error) throw new Error(resultado.error || 'Erro desconhecido ao gerar o PDF')
-      const bytes = Uint8Array.from(atob(resultado.fileBase64), (c) => c.charCodeAt(0))
-      const blob = new Blob([bytes], { type: resultado.mimeType })
-      if (pdfPropostaPreview) URL.revokeObjectURL(pdfPropostaPreview.url)
-      setPdfPropostaPreview({ url: URL.createObjectURL(blob), nome: resultado.fileName || 'Proposta_Readequada.pdf' })
+      showToast('Alterações salvas com sucesso.')
+      setConfirmandoSalvar(false)
     } catch (err) {
-      setErroPdfProposta(err instanceof Error ? err.message : String(err))
+      showToast(`Erro ao salvar: ${err instanceof Error ? err.message : String(err)}`, 'error')
     } finally {
-      setGerandoPdfProposta(false)
+      setSalvandoTudo(false)
     }
   }
-
-  const handleBaixarPdfPropostaGerado = () => {
-    if (!pdfPropostaPreview) return
-    const a = document.createElement('a')
-    a.href = pdfPropostaPreview.url
-    a.download = pdfPropostaPreview.nome
-    a.click()
-  }
-
-  // Importa direto a proposta já assinada pelo cliente — substitui o
-  // arquivo em "Proposta Readequada" (mesma categoria que já alimenta o ZIP
-  // de Documentos Finais, então não precisa de mais nada pra aparecer lá).
-  const handleImportarPropostaAssinada = async (file: File) => {
-    setEnviandoPropostaAssinada(true)
-    invalidarPdfPreview()
-    try {
-      const antigo = propostaReadequada
-      await uploadAnexoProposta.mutateAsync({ file, category: 'Proposta Readequada' })
-      // Diferente do toggle de gerarWord, aqui não é opcional: o rascunho
-      // que existia antes da assinatura sempre fica guardado em "Versões
-      // anteriores" — é o registro do que foi a base pra proposta assinada.
-      if (antigo) await recategorizarAnexoProposta.mutateAsync({ file: antigo, novaCategoria: 'Proposta Readequada (versão anterior)' })
-      await updateBidding.mutateAsync({ bidding: { ...bidding, propostaReadequadaAssinadaEm: new Date().toISOString() }, items: [] })
-      showToast('Proposta assinada importada — já disponível no ZIP de Documentos Finais.')
-    } catch (err) {
-      showToast(`Erro ao importar a proposta assinada: ${err instanceof Error ? err.message : String(err)}`, 'error')
-    } finally {
-      setEnviandoPropostaAssinada(false)
-    }
-  }
-
-  const statusProposta: 'rascunho' | 'assinado' = bidding.propostaReadequadaAssinadaEm ? 'assinado' : 'rascunho'
-  const passoProposta = statusProposta === 'assinado' ? 1 : 0
-
-  // Autosave debounçado: o editor completo (Nº, Descrição, Ganhou?, Excel,
-  // Adicionar Item...) não tem botão de "Salvar" aqui — cada mudança
-  // dispara uma sincronização 1,2s depois da última tecla, pra não gravar
-  // a cada dígito. Se uma sincronização ainda estiver em andamento quando
-  // o timer estoura, espera ela terminar antes de mandar a próxima (evita
-  // duas gravações correndo ao mesmo tempo e inserindo a mesma linha nova
-  // duas vezes). Ao sair da aba/página com uma mudança pendente, força a
-  // gravação na hora em vez de deixar perder.
-  const pendenteRef = useRef<Partial<BiddingItem>[] | null>(null)
-  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  // "salvo" é só um resumo visual de ~2s depois de terminar — sem ele, o
-  // aviso ia direto de "Salvando..." pra sumir, sem confirmar que gravou de
-  // verdade (a mesma dúvida que gera "será que salvou mesmo?").
-  const [statusSalvamento, setStatusSalvamento] = useState<'idle' | 'pendente' | 'salvando' | 'salvo'>('idle')
-  // Espelho em state (não só no ref) da mesma lista pendente — refs não
-  // podem ser lidos durante a renderização (ver itensEfetivos logo
-  // abaixo), só dentro de handlers/efeitos como flushItensPendentes.
-  const [itensPendentes, setItensPendentes] = useState<Partial<BiddingItem>[] | null>(null)
-
-  // Garante que qualquer edição de item ainda não gravada (a sincronização é
-  // debounçada 1,2s, ver handleItemsChange logo abaixo) já esteja no banco
-  // antes de seguir em frente — usada tanto pelo timer do debounce quanto,
-  // diretamente, por "Gerar Word"/"Gerar PDF" (ver gerarWord/
-  // handleGerarPdfProposta) — sem isso, marcar "Ganhou" num item e gerar o
-  // documento em seguida (dentro da mesma janela de 1,2s) fazia a geração
-  // ler o banco ainda com o estado ANTIGO do item, caindo no fallback de
-  // "nenhum item marcado ganhou" e trazendo todos os itens da licitação em
-  // vez de só o(s) marcado(s).
-  const flushItensPendentes = async () => {
-    if (timeoutRef.current) { clearTimeout(timeoutRef.current); timeoutRef.current = null }
-    while (sincronizarItens.isPending) {
-      await new Promise((resolve) => setTimeout(resolve, 150))
-    }
-    const dados = pendenteRef.current
-    if (!dados) return
-    pendenteRef.current = null
-    setItensPendentes(null)
-    setStatusSalvamento('salvando')
-    try {
-      await sincronizarItens.mutateAsync(dados)
-      setStatusSalvamento('salvo')
-      setTimeout(() => setStatusSalvamento((s) => (s === 'salvo' ? 'idle' : s)), 2000)
-    } catch (err) {
-      setStatusSalvamento('idle')
-      throw err
-    }
-  }
-
-  const handleItemsChange = (novosItems: Partial<BiddingItem>[]) => {
-    pendenteRef.current = novosItems
-    setItensPendentes(novosItems)
-    setStatusSalvamento('pendente')
-    if (timeoutRef.current) clearTimeout(timeoutRef.current)
-    timeoutRef.current = setTimeout(() => { flushItensPendentes().catch(() => {}) }, 1200)
-  }
-
-  // CORREÇÃO DE BUG (achado do usuário): "Itens da Licitação"
-  // (BiddingItemsEditor) e a prévia editável do documento, logo abaixo,
-  // compartilham o mesmo autosave debounçado (handleItemsChange/
-  // pendenteRef), mas cada um calculava a próxima lista a partir do
-  // `items` já confirmado pelo banco — que, enquanto uma edição do OUTRO
-  // lado ainda está nos 1,2s do debounce (ex: acabou de marcar "Ganhou"
-  // num item ali em cima), ainda não reflete essa mudança. Editar aqui
-  // nesse meio-tempo reescrevia `pendenteRef.current` inteiro a partir
-  // desse `items` desatualizado, descartando silenciosamente o "Ganhou"
-  // que ainda nem tinha sido gravado — e alguns segundos depois, quando o
-  // autosave flushava essa versão sem ele, o checkbox "desmarcava
-  // sozinho" na tela. `itensEfetivos` é a MESMA lista que o autosave vai
-  // de fato gravar (o que ainda está pendente, ou o `items` do banco
-  // quando não há nada pendente) — os dois lados agora sempre partem dela.
-  const itensEfetivos = itensPendentes ?? items
-
-  // Edição direta na tabela da prévia do documento — mesmo pipeline de
-  // autosave debounçado usado pelo editor completo "Itens da Licitação"
-  // logo abaixo (handleItemsChange), então editar aqui ou lá é a mesma
-  // gravação, e as duas visões ficam sempre em sincronia.
-  const handleAlterarItemPreview = (id: string, patch: Partial<BiddingItem>) => {
-    invalidarPdfPreview()
-    handleItemsChange(itensEfetivos.map((it) => (it.id === id ? { ...it, ...patch } : it)))
-  }
-
-  useEffect(() => {
-    return () => {
-      if (timeoutRef.current) clearTimeout(timeoutRef.current)
-      if (pendenteRef.current) sincronizarItens.mutate(pendenteRef.current)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
 
   const [valorFinal, setValorFinal] = useState('')
   const [metodo, setMetodo] = useState<'proporcional' | 'percentual'>('proporcional')
@@ -1264,40 +1104,15 @@ function AbaProposta({ bidding }: { bidding: Bidding }) {
 
   // A proposta reajustada só faz sentido pros itens que a licitação
   // efetivamente ganhou — numa disputa por item, é comum ganhar só uma
-  // parte. Se ninguém marcou "ganhou" ainda (tela de edição da licitação,
-  // aba Itens/Lotes), cai de volta pra todos os itens, pra não quebrar
-  // licitações antigas ganhas por inteiro que nunca precisaram marcar item
-  // por item.
+  // parte. Se ninguém marcou "ganhou" ainda, cai de volta pra todos os
+  // itens, pra não quebrar licitações antigas ganhas por inteiro que nunca
+  // precisaram marcar item por item.
   const itensGanhos = items.some((i) => i.ganhou) ? items.filter((i) => i.ganhou) : items
-
-  // Mesmo agrupamento por lote (com subtotal) usado em gerar-proposta e
-  // gerar-proposta-pdf — pra prévia na tela ficar igual ao documento
-  // gerado. Especificação/Modelo/Marca/Quant./Vl. Unit. são editáveis célula
-  // a célula (via handleAlterarItemPreview); subtotal e total são sempre
-  // recalculados, nunca digitados.
   const porLotePreview = bidding.tipoDisputa === 'Lote'
-  const itensPreviewOrdenados = [...itensGanhos].sort((a, b) =>
-    compararNumeroItem(a.lote || a.numeroItem, b.lote || b.numeroItem) || compararNumeroItem(a.numeroItem, b.numeroItem)
+  const { linhas: linhasPreview, total: totalGeralPreview } = useMemo(
+    () => buildLinhasPreviewProposta(itensEfetivos, porLotePreview),
+    [itensEfetivos, porLotePreview]
   )
-  type LinhaPreview = { tipo: 'item'; item: BiddingItem } | { tipo: 'subtotal'; lote: string; total: number }
-  const linhasPreview: LinhaPreview[] = []
-  let totalGeralPreview = 0
-  let loteAtualPreview: string | null = null
-  let totalLotePreview = 0
-  for (const item of itensPreviewOrdenados) {
-    const identificador = porLotePreview ? (item.lote || '—') : item.numeroItem
-    if (porLotePreview && identificador !== loteAtualPreview) {
-      if (loteAtualPreview !== null) linhasPreview.push({ tipo: 'subtotal', lote: loteAtualPreview, total: totalLotePreview })
-      loteAtualPreview = identificador
-      totalLotePreview = 0
-    }
-    const valorUnitPreview = item.valorUnitarioOfertado ?? item.valorUnitarioLicitado
-    const valorTotalItemPreview = item.quantidade * valorUnitPreview
-    totalLotePreview += valorTotalItemPreview
-    totalGeralPreview += valorTotalItemPreview
-    linhasPreview.push({ tipo: 'item', item })
-  }
-  if (porLotePreview && loteAtualPreview !== null) linhasPreview.push({ tipo: 'subtotal', lote: loteAtualPreview, total: totalLotePreview })
 
   const somaOriginal = itensGanhos.reduce((s, i) => s + i.quantidade * i.valorUnitarioLicitado, 0)
 
@@ -1318,7 +1133,7 @@ function AbaProposta({ bidding }: { bidding: Bidding }) {
   const valorFinalNum = parseFloat(valorFinal.replace(',', '.')) || 0
   const rateio = valorFinalNum > 0 && itensGanhos.length > 0 ? calcularRateio(itensGanhos, valorFinalNum, pesos) : null
 
-  const handleSalvar = () => {
+  const handleSalvarRateio = () => {
     if (!rateio) return
     salvarRateio.mutate(
       { novosValoresTotais: rateio, observacao: `Rateio — proposta readequada (${metodo})`, marcarEnviada: marcarEnviadaAoSalvar },
@@ -1334,331 +1149,75 @@ function AbaProposta({ bidding }: { bidding: Bidding }) {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="bg-base-850/60 border border-base-800 rounded-xl p-4 flex flex-col gap-3">
-        <p className="text-[10px] uppercase tracking-wider text-base-500 font-bold">Proposta</p>
-
-        <div className="flex items-center gap-1.5 flex-wrap">
-          {(['Proposta Gerada', 'Assinada e Importada'] as const).map((label, idx) => (
-            <div key={label} className="flex items-center gap-1.5">
-              {idx > 0 && <span className={`w-4 h-px ${idx <= passoProposta ? 'bg-positive-500' : 'bg-base-700'}`} />}
-              <div className="flex items-center gap-1">
-                <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-bold font-mono shrink-0 ${
-                  idx < passoProposta ? 'bg-positive-500 text-base-950' : idx === passoProposta ? 'bg-accent-500 text-base-950' : 'bg-base-800 border border-base-700 text-base-500'
-                }`}>
-                  {idx < passoProposta ? <Check className="w-2.5 h-2.5" /> : idx + 1}
-                </span>
-                <span className={`text-[10.5px] font-semibold ${idx <= passoProposta ? 'text-base-300' : 'text-base-600'}`}>{label}</span>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        <div className="flex flex-col gap-2 bg-base-900/50 border border-base-800 rounded-xl px-4 py-3">
-          <p className="text-[10px] font-bold text-base-500 uppercase tracking-wider">Proposta Readequada</p>
-          <div className="flex items-center gap-2 flex-wrap">
-            {podeEditar && items.length > 0 && statusProposta === 'rascunho' && (
-              <button onClick={handleGerarWord} disabled={!!gerandoDocx} className="flex items-center gap-1.5 text-[11px] font-semibold text-base-300 hover:text-base-100 bg-base-900 border border-base-700 rounded-lg px-2.5 py-1.5 transition disabled:opacity-60">
-                {gerandoDocx === 'ajustado' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
-                {gerandoDocx === 'ajustado' ? 'Gerando...' : 'Gerar Word'}
-              </button>
-            )}
-            {propostaReadequada && (
-              <button onClick={() => handleAbrirAnexoProposta(propostaReadequada)} className="flex items-center gap-1.5 text-[11px] font-semibold text-base-300 hover:text-base-100 bg-base-900 border border-base-700 rounded-lg px-2.5 py-1.5 transition">
-                <Download className="w-3.5 h-3.5" /> Baixar Word
-              </button>
-            )}
-            {items.length > 0 && podeEditar && statusProposta === 'rascunho' && (
-              <button onClick={handleGerarPdfProposta} disabled={gerandoPdfProposta} className="flex items-center gap-1.5 text-[11px] font-semibold text-base-300 hover:text-base-100 bg-base-900 border border-base-700 rounded-lg px-2.5 py-1.5 transition disabled:opacity-60">
-                {gerandoPdfProposta ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileSignature className="w-3.5 h-3.5" />}
-                {gerandoPdfProposta ? 'Gerando PDF...' : pdfPropostaPreview ? 'Gerar PDF novamente' : 'Gerar PDF'}
-              </button>
-            )}
-            {pdfPropostaPreview && (
-              <button onClick={handleBaixarPdfPropostaGerado} className="flex items-center gap-1.5 text-[11px] font-semibold text-base-300 hover:text-base-100 bg-base-900 border border-base-700 rounded-lg px-2.5 py-1.5 transition">
-                <Download className="w-3.5 h-3.5" /> Baixar PDF
-              </button>
-            )}
-            {podeEditar && propostaReadequada && statusProposta === 'rascunho' && (
-              <label className="flex items-center gap-1.5 text-[11px] font-semibold text-base-300 hover:text-base-100 bg-base-900 border border-base-700 rounded-lg px-2.5 py-1.5 transition cursor-pointer">
-                {enviandoPropostaAssinada ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                {enviandoPropostaAssinada ? 'Importando...' : 'Importar Proposta Assinada'}
-                <input type="file" accept=".pdf" className="hidden" disabled={enviandoPropostaAssinada} onChange={(e) => { const f = e.target.files?.[0]; if (f) handleImportarPropostaAssinada(f); e.target.value = '' }} />
-              </label>
-            )}
-            {statusProposta === 'assinado' && (
-              <>
-                <span className="flex items-center gap-1.5 text-[11px] font-bold text-positive-400 bg-positive-500/10 border border-positive-500/25 rounded-full px-2.5 py-1">
-                  <Check className="w-3.5 h-3.5" /> Proposta Assinada Importada
-                </span>
-                <span className="text-[10.5px] text-base-500">disponível no ZIP de Documentos Finais</span>
-              </>
-            )}
-            {podeEditar && propostaReadequada && statusProposta === 'rascunho' && (
-              <button
-                onClick={handleGerarPropostaNovamente} disabled={!!gerandoDocx}
-                title="Reseta o texto e a proposta pro padrão e gera do zero — use só se algo ficou bagunçado, não é o caminho normal"
-                className="flex items-center gap-1 text-[10.5px] font-semibold text-base-500 hover:text-base-300 transition ml-auto shrink-0"
-              >
-                {gerandoDocx === 'novo' ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
-                {gerandoDocx === 'novo' ? 'Gerando...' : 'Gerar Proposta Novamente'}
-              </button>
-            )}
-          </div>
-          {podeEditar && propostaReadequada && statusProposta === 'rascunho' && (
-            <label className="flex items-center gap-2 text-[11px] text-base-400 cursor-pointer w-fit">
-              <input
-                type="checkbox" checked={guardarVersaoAnterior}
-                onChange={(e) => setGuardarVersaoAnterior(e.target.checked)}
-                className="w-3.5 h-3.5 rounded border-base-600 bg-base-900 accent-accent-500"
-              />
-              Guardar versão anterior ao gerar de novo
-              <span className="text-base-600">— por padrão, gerar substitui o arquivo anterior</span>
-            </label>
-          )}
-          {erroDocx && <p className="text-[11.5px] text-negative-400">{erroDocx}</p>}
-          {erroPdfProposta && <p className="text-[11.5px] text-negative-400">{erroPdfProposta}</p>}
-          {versoesAnterioresProposta.length > 0 && (
-            <div className="flex flex-col gap-1 pt-2 mt-1 border-t border-base-800">
-              <p className="text-[10px] font-bold text-base-500 uppercase tracking-wider">Versões anteriores</p>
-              {versoesAnterioresProposta.map((v) => (
-                <div key={v.id} className="flex items-center justify-between gap-2 text-[11px] text-base-400">
-                  <span className="truncate">{v.name}</span>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-base-600 font-mono">{new Date(v.createdAt).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
-                    <button onClick={() => handleAbrirAnexoProposta(v)} className="flex items-center gap-1 text-accent-400 hover:text-accent-300 font-semibold">
-                      <Download className="w-3 h-3" /> Baixar
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {items.length > 0 && (
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between">
-              <p className="text-[10px] font-bold text-base-500 uppercase tracking-wider">Prévia — cópia fiel do Word gerado</p>
-              {podeEditar && statusProposta === 'rascunho' && <span className="text-[10px] font-mono font-bold text-accent-400">✎ texto e tabela editáveis</span>}
-            </div>
-            <div className="bg-[#f4f1e9] text-[#20241f] rounded-lg border border-base-700 px-8 py-8 flex flex-col" style={{ fontFamily: 'Georgia, serif' }}>
-              <div className="text-center leading-relaxed mb-2">
-                {(client?.cabecalhoDeclaracao?.trim() || `${client?.name ?? ''}\nCNPJ: ${client?.cnpj ?? ''}`).split('\n').filter(Boolean).map((linha, idx) => (
-                  <p key={idx} className={idx === 0 ? 'font-bold text-[15px]' : 'text-[10.5px] text-[#4a4d47]'}>{linha}</p>
-                ))}
-              </div>
-              <div className="h-px bg-[#b9beb0] mb-4" />
-
-              <p className="text-center font-extrabold text-[14px] tracking-wide">PROPOSTA READEQUADA</p>
-              <p className="text-center font-bold text-[11.5px] text-[#333] mb-4">{bidding.modalidade} Nº {bidding.numeroEdital ?? '—'}</p>
-
-              <table className="w-full text-[10.5px] mb-4">
-                <tbody>
-                  <tr><td className="py-0.5 pr-2"><b>Razão Social:</b> {client?.name ?? '—'}</td><td className="py-0.5"><b>CNPJ:</b> {client?.cnpj ?? '—'}</td></tr>
-                  <tr><td className="py-0.5 pr-2"><b>I.E:</b> {client?.inscricaoEstadual ?? '—'}</td><td className="py-0.5"><b>Endereço:</b> {extrairLogradouroPreview(client?.address ?? '', client?.bairro)}</td></tr>
-                  <tr><td className="py-0.5 pr-2"><b>Bairro:</b> {client?.bairro ?? '—'}</td><td className="py-0.5"><b>Cidade:</b> {client?.cidade ?? '—'}</td></tr>
-                  <tr><td className="py-0.5 pr-2"><b>Telefone:</b> {client?.phone ?? '—'}</td><td className="py-0.5"><b>E-mail:</b> {client?.email ?? '—'}</td></tr>
-                </tbody>
-              </table>
-
-              <div className="relative border-[1.5px] border-dashed border-accent-500/60 rounded px-2.5 pt-3 pb-2 mb-4">
-                {podeEditar && statusProposta === 'rascunho' && <span className="absolute -top-2 left-2 bg-accent-500 text-white text-[8.5px] font-mono font-bold px-1.5 rounded-full">editável — só nesta proposta</span>}
-                <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[10.5px]">
-                  <div className="flex items-center gap-1.5">
-                    <b className="shrink-0">Conta Bancária:</b>
-                    <input
-                      value={bancoNome}
-                      onChange={(e) => handleBancoNomeChange(e.target.value)}
-                      disabled={!podeEditar || statusProposta !== 'rascunho'}
-                      placeholder="—"
-                      className="flex-1 min-w-0 bg-transparent border-b border-[#b9beb0] outline-none disabled:cursor-not-allowed"
-                      style={{ fontFamily: 'Georgia, serif' }}
-                    />
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <b className="shrink-0">Ag:</b>
-                    <input
-                      value={bancoAgencia}
-                      onChange={(e) => handleBancoAgenciaChange(e.target.value)}
-                      disabled={!podeEditar || statusProposta !== 'rascunho'}
-                      placeholder="—"
-                      className="w-16 shrink-0 bg-transparent border-b border-[#b9beb0] outline-none disabled:cursor-not-allowed"
-                      style={{ fontFamily: 'Georgia, serif' }}
-                    />
-                    <b className="shrink-0">Conta Corrente:</b>
-                    <input
-                      value={bancoConta}
-                      onChange={(e) => handleBancoContaChange(e.target.value)}
-                      disabled={!podeEditar || statusProposta !== 'rascunho'}
-                      placeholder="—"
-                      className="flex-1 min-w-0 bg-transparent border-b border-[#b9beb0] outline-none disabled:cursor-not-allowed"
-                      style={{ fontFamily: 'Georgia, serif' }}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="relative border-[1.5px] border-dashed border-accent-500/60 rounded px-2.5 py-2 mb-4">
-                {podeEditar && statusProposta === 'rascunho' && <span className="absolute -top-2 left-2 bg-accent-500 text-white text-[8.5px] font-mono font-bold px-1.5 rounded-full">editável</span>}
-                <textarea
-                  value={textoAbertura}
-                  onChange={(e) => handleTextoAberturaChange(e.target.value)}
-                  disabled={!podeEditar || statusProposta !== 'rascunho'}
-                  rows={2}
-                  className="w-full bg-transparent text-[11px] leading-relaxed outline-none resize-none disabled:cursor-not-allowed"
-                  style={{ fontFamily: 'Georgia, serif' }}
-                />
-              </div>
-
-              <div className="relative border-[1.5px] border-dashed border-accent-500/60 rounded px-2 pt-3 pb-1.5 mb-4">
-                {podeEditar && statusProposta === 'rascunho' && <span className="absolute -top-2 left-2 bg-accent-500 text-white text-[8.5px] font-mono font-bold px-1.5 rounded-full">editável — clique numa célula</span>}
-                <TopScrollTable>
-                  <table className="w-full text-[9.5px] border-collapse">
-                    <thead>
-                      <tr className="bg-[#e9e6da]">
-                        <th className="border border-[#b9beb0] px-1 py-1 font-bold">{porLotePreview ? 'Lote' : 'Item'}</th>
-                        <th className="border border-[#b9beb0] px-1 py-1 font-bold">Especificação</th>
-                        <th className="border border-[#b9beb0] px-1 py-1 font-bold">Modelo</th>
-                        <th className="border border-[#b9beb0] px-1 py-1 font-bold">Marca/Fabricante</th>
-                        <th className="border border-[#b9beb0] px-1 py-1 font-bold">Quant.</th>
-                        <th className="border border-[#b9beb0] px-1 py-1 font-bold">Valor Unit. R$</th>
-                        <th className="border border-[#b9beb0] px-1 py-1 font-bold">V. Total R$</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {linhasPreview.map((linha, idx) => linha.tipo === 'subtotal' ? (
-                        <tr key={`sub-${idx}`} className="bg-[#f1efe6] font-bold">
-                          <td colSpan={6} className="border border-[#b9beb0] px-1 py-1 text-right">Subtotal — Lote {linha.lote}</td>
-                          <td className="border border-[#b9beb0] px-1 py-1 text-right font-mono">{formatarNumeroPtBR(linha.total)}</td>
-                        </tr>
-                      ) : (
-                        <tr key={linha.item.id}>
-                          <td className="border border-[#b9beb0] px-1 py-1 text-center font-mono">{porLotePreview ? (linha.item.lote || '—') : linha.item.numeroItem}</td>
-                          <td className="border border-[#b9beb0] px-0.5 py-0.5">
-                            <input disabled={!podeEditar || statusProposta !== 'rascunho'} value={linha.item.descricao} onChange={(e) => handleAlterarItemPreview(linha.item.id, { descricao: e.target.value })} className="w-full min-w-[140px] bg-transparent px-1 py-0.5 outline-none disabled:cursor-not-allowed" />
-                          </td>
-                          <td className="border border-[#b9beb0] px-0.5 py-0.5">
-                            <input disabled={!podeEditar || statusProposta !== 'rascunho'} value={linha.item.referencia ?? ''} onChange={(e) => handleAlterarItemPreview(linha.item.id, { referencia: e.target.value })} className="w-full min-w-[70px] bg-transparent px-1 py-0.5 outline-none disabled:cursor-not-allowed" />
-                          </td>
-                          <td className="border border-[#b9beb0] px-0.5 py-0.5">
-                            <input disabled={!podeEditar || statusProposta !== 'rascunho'} value={linha.item.marca ?? ''} onChange={(e) => handleAlterarItemPreview(linha.item.id, { marca: e.target.value })} className="w-full min-w-[70px] bg-transparent px-1 py-0.5 outline-none disabled:cursor-not-allowed" />
-                          </td>
-                          <td className="border border-[#b9beb0] px-0.5 py-0.5">
-                            <input type="number" disabled={!podeEditar || statusProposta !== 'rascunho'} value={linha.item.quantidade} onChange={(e) => handleAlterarItemPreview(linha.item.id, { quantidade: parseFloat(e.target.value) || 0 })} className="w-full min-w-[50px] bg-transparent px-1 py-0.5 text-right font-mono outline-none disabled:cursor-not-allowed" />
-                          </td>
-                          <td className="border border-[#b9beb0] px-0.5 py-0.5">
-                            <input type="number" step="0.01" disabled={!podeEditar || statusProposta !== 'rascunho'} value={linha.item.valorUnitarioOfertado ?? linha.item.valorUnitarioLicitado} onChange={(e) => handleAlterarItemPreview(linha.item.id, { valorUnitarioOfertado: parseFloat(e.target.value) || 0 })} className="w-full min-w-[60px] bg-transparent px-1 py-0.5 text-right font-mono outline-none disabled:cursor-not-allowed" />
-                          </td>
-                          <td className="border border-[#b9beb0] px-1 py-1 text-right font-mono">{formatarNumeroPtBR(linha.item.quantidade * (linha.item.valorUnitarioOfertado ?? linha.item.valorUnitarioLicitado))}</td>
-                        </tr>
-                      ))}
-                      <tr className="bg-[#e4e1d3] font-extrabold">
-                        <td colSpan={6} className="border border-[#b9beb0] px-1 py-1 text-right">Valor total da Proposta</td>
-                        <td className="border border-[#b9beb0] px-1 py-1 text-right font-mono">{formatarNumeroPtBR(totalGeralPreview)}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </TopScrollTable>
-              </div>
-
-              <div className="relative border-[1.5px] border-dashed border-accent-500/60 rounded px-2.5 py-2 mb-5">
-                {podeEditar && statusProposta === 'rascunho' && <span className="absolute -top-2 left-2 bg-accent-500 text-white text-[8.5px] font-mono font-bold px-1.5 rounded-full">editável</span>}
-                <textarea
-                  value={textoFechamento}
-                  onChange={(e) => handleTextoFechamentoChange(e.target.value)}
-                  disabled={!podeEditar || statusProposta !== 'rascunho'}
-                  rows={6}
-                  className="w-full bg-transparent text-[11px] leading-relaxed outline-none resize-none disabled:cursor-not-allowed"
-                  style={{ fontFamily: 'Georgia, serif' }}
-                />
-              </div>
-
-              <p className="text-right font-bold text-[11px] mb-6">{client?.cidade || '[cidade]'}, {new Date().toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' })}.</p>
-              <div className="text-[10.5px] leading-loose">
-                <div className="w-[280px] border-t border-[#333] mb-1" />
-                Assinatura do representante legal<br />
-                Nome: {client?.responsavelNome ?? '—'}<br />
-                CPF: {client?.responsavelCpf ?? '—'}<br />
-                Cargo: {client?.responsavelCargo ?? '—'}
-              </div>
-            </div>
-            {podeEditar && statusProposta === 'rascunho' && (textoPropostaMudou || bancoPropostaMudou) && (
-              <Button onClick={handleSalvarTextoProposta} disabled={updateBidding.isPending} className="self-start">
-                {updateBidding.isPending ? 'Salvando...' : 'Salvar Alterações (sem gerar documento novo)'}
-              </Button>
-            )}
-            {pdfPropostaPreview && (
-              <iframe src={pdfPropostaPreview.url} title="Prévia do PDF da Proposta Readequada" className="w-full h-[480px] rounded-lg border border-base-700 bg-base-100" />
-            )}
-          </div>
-        )}
-      </div>
-
-      <div>
-        <div className="flex items-center justify-between mb-2">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div>
           <p className="text-[10px] uppercase tracking-wider text-base-500 font-bold">Itens da Licitação</p>
-          {podeEditarItens && statusSalvamento !== 'idle' && (
-            <span className={`text-[10px] flex items-center gap-1 ${statusSalvamento === 'salvo' ? 'text-positive-400 font-semibold' : 'text-base-500'}`}>
-              {statusSalvamento === 'salvando' && (<><Loader2 className="w-3 h-3 animate-spin" /> Salvando...</>)}
-              {statusSalvamento === 'pendente' && 'Alteração pendente...'}
-              {statusSalvamento === 'salvo' && (<><Check className="w-3 h-3" /> Salvo</>)}
-            </span>
-          )}
+          <p className="text-[11px] text-base-500 mt-0.5">Ajuste os itens, marque quem ganhamos e confira Marca/Modelo antes de salvar.</p>
         </div>
-
-        {podeEditar && bloqueada && (
-          <div className="flex items-center gap-3 bg-accent-500/10 border border-accent-500/30 rounded-lg p-3 mb-2">
-            <Lock className="w-4 h-4 text-accent-400 shrink-0" />
-            <p className="flex-1 text-[12px] text-accent-200">
-              Esta licitação já está <strong>Ganhou</strong> e <strong>Adjudicada e Homologada</strong> — a edição dos itens está bloqueada.
-            </p>
-            <Button type="button" variant="secondary" onClick={() => setMostrandoUnlockItens(true)}>Desbloquear com senha</Button>
+        {podeEditarItens && (
+          <div className="flex items-center gap-2">
+            {temPendencias && (
+              <span className="flex items-center gap-1.5 text-[11px] font-bold text-warning-400 bg-warning-500/10 border border-warning-500/30 rounded-full px-2.5 py-1">
+                ● {todosDiffs.length} alteraç{todosDiffs.length === 1 ? 'ão' : 'ões'} não salva{todosDiffs.length === 1 ? '' : 's'}
+              </span>
+            )}
+            <Button onClick={() => setConfirmandoSalvar(true)} disabled={!temPendencias}>Salvar</Button>
           </div>
         )}
-
-        {podeEditarItens ? (
-          <>
-            <p className="text-[11px] text-base-500 mb-2">
-              Confira e corrija aqui se a importação automática do edital vier incompleta ou errada — "Adicionar Item" e "Importar Excel" são o plano B pra montar a lista na mão quando for preciso. Cada mudança grava sozinha, não precisa de botão de salvar.
-            </p>
-            <BiddingItemsEditor
-              items={itensEfetivos} onChange={handleItemsChange} tipoDisputa={bidding.tipoDisputa}
-              travarValorLicitado
-            />
-          </>
-        ) : (
-          <TopScrollTable className="bg-base-850/60 border border-base-800 rounded-xl">
-            <table className="w-full text-[12px]">
-              <thead>
-                <tr className="text-base-500 border-b border-base-800">
-                  <th className="text-left font-semibold px-3 py-2">Item</th>
-                  <th className="text-left font-semibold px-3 py-2">Descrição</th>
-                  <th className="text-right font-semibold px-3 py-2">Qtd.</th>
-                  <th className="text-right font-semibold px-3 py-2">Vl. Unit. Licitado</th>
-                  <th className="text-right font-semibold px-3 py-2">Vl. Unit. Ofertado</th>
-                  <th className="text-center font-semibold px-3 py-2">Ganhou?</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((i) => (
-                  <tr key={i.id} className="border-t border-base-800/60">
-                    <td className="px-3 py-2 text-base-300">{i.numeroItem}</td>
-                    <td className="px-3 py-2 text-base-300 max-w-[220px] truncate">{i.descricao}</td>
-                    <td className="px-3 py-2 text-right text-base-400">{i.quantidade}</td>
-                    <td className="px-3 py-2 text-right font-mono text-base-400">{formatBRL(i.valorUnitarioLicitado)}</td>
-                    <td className="px-3 py-2 text-right font-mono text-base-400">{i.valorUnitarioOfertado ? formatBRL(i.valorUnitarioOfertado) : '—'}</td>
-                    <td className="px-3 py-2 text-center">
-                      <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${i.ganhou ? 'bg-positive-500/15 text-positive-400' : 'bg-base-700/40 text-base-500'}`}>
-                        {i.ganhou ? 'Sim' : 'Não'}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </TopScrollTable>
-        )}
       </div>
+
+      {podeEditar && bloqueada && (
+        <div className="flex items-center gap-3 bg-accent-500/10 border border-accent-500/30 rounded-lg p-3">
+          <Lock className="w-4 h-4 text-accent-400 shrink-0" />
+          <p className="flex-1 text-[12px] text-accent-200">
+            Esta licitação já está <strong>Ganhou</strong> e <strong>Adjudicada e Homologada</strong> — a edição dos itens está bloqueada.
+          </p>
+          <Button type="button" variant="secondary" onClick={() => setMostrandoUnlockItens(true)}>Desbloquear com senha</Button>
+        </div>
+      )}
+
+      {podeEditarItens ? (
+        <>
+          <p className="text-[11px] text-base-500 -mt-2">
+            Confira e corrija aqui se a importação automática do edital vier incompleta ou errada — "Adicionar Item" e "Importar Excel" são o plano B pra montar a lista na mão quando for preciso. As mudanças (inclusive as da Prévia editável, no rodapé) ficam pendentes até você clicar em <strong>Salvar</strong>.
+          </p>
+          <BiddingItemsEditor
+            items={itensEfetivos} onChange={handleItemsChange} tipoDisputa={bidding.tipoDisputa}
+            travarValorLicitado savedById={savedById} alertarCamposVazios
+          />
+        </>
+      ) : (
+        <TopScrollTable className="bg-base-850/60 border border-base-800 rounded-xl">
+          <table className="w-full text-[12px]">
+            <thead>
+              <tr className="text-base-500 border-b border-base-800">
+                <th className="text-left font-semibold px-3 py-2">Item</th>
+                <th className="text-left font-semibold px-3 py-2">Descrição</th>
+                <th className="text-right font-semibold px-3 py-2">Qtd.</th>
+                <th className="text-right font-semibold px-3 py-2">Vl. Unit. Licitado</th>
+                <th className="text-right font-semibold px-3 py-2">Vl. Unit. Ofertado</th>
+                <th className="text-center font-semibold px-3 py-2">Ganhou?</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((i) => (
+                <tr key={i.id} className="border-t border-base-800/60">
+                  <td className="px-3 py-2 text-base-300">{i.numeroItem}</td>
+                  <td className="px-3 py-2 text-base-300 max-w-[220px] truncate">{i.descricao}</td>
+                  <td className="px-3 py-2 text-right text-base-400">{i.quantidade}</td>
+                  <td className="px-3 py-2 text-right font-mono text-base-400">{formatBRL(i.valorUnitarioLicitado)}</td>
+                  <td className="px-3 py-2 text-right font-mono text-base-400">{i.valorUnitarioOfertado ? formatBRL(i.valorUnitarioOfertado) : '—'}</td>
+                  <td className="px-3 py-2 text-center">
+                    <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${i.ganhou ? 'bg-positive-500/15 text-positive-400' : 'bg-base-700/40 text-base-500'}`}>
+                      {i.ganhou ? 'Sim' : 'Não'}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TopScrollTable>
+      )}
 
       {podeEditar && items.length > 0 && rateio && (
         <div>
@@ -1736,7 +1295,7 @@ function AbaProposta({ bidding }: { bidding: Bidding }) {
               <input type="checkbox" checked={marcarEnviadaAoSalvar} onChange={(e) => setMarcarEnviadaAoSalvar(e.target.checked)} />
               Já marcar como a versão enviada
             </label>
-            <Button onClick={handleSalvar} disabled={!rateio || salvarRateio.isPending}>
+            <Button onClick={handleSalvarRateio} disabled={!rateio || salvarRateio.isPending}>
               {salvarRateio.isPending ? 'Salvando...' : 'Salvar como Nova Versão'}
             </Button>
           </div>
@@ -1746,7 +1305,184 @@ function AbaProposta({ bidding }: { bidding: Bidding }) {
         </div>
       )}
 
+      {/* Prévia editável (Plano B) — fechada por padrão: só pra ajuste
+          manual de texto/banco/itens que a tabela acima não cobre (achado
+          da simulação com o usuário: mora aqui em Readequar Proposta, não
+          na aba do documento, e vem ANTES do Histórico de Versões). Entra
+          no mesmo "Salvar" de cima — não tem botão de salvar próprio. */}
+      {items.length > 0 && (
+        <div className="bg-base-850/60 border border-base-800 rounded-xl">
+          <button type="button" onClick={() => setPlanoBAberto((v) => !v)} className="w-full p-4 flex items-center justify-between gap-3 text-left">
+            <span className="flex items-center gap-2">
+              <ChevronDown className={`w-3.5 h-3.5 text-base-500 transition ${planoBAberto ? 'rotate-180' : ''}`} />
+              <span className="text-[10px] uppercase tracking-wider text-base-500 font-bold">Prévia editável — ajuste manual</span>
+              <span className="text-[9px] font-bold uppercase tracking-wider text-base-500 bg-base-900 border border-base-700 rounded-full px-2 py-0.5">Plano B</span>
+            </span>
+            {podeEditar && statusProposta === 'rascunho' && <span className="text-[10px] font-mono font-bold text-accent-400">✎ texto e tabela editáveis</span>}
+          </button>
+          {planoBAberto && (
+            <div className="px-4 pb-4 flex flex-col gap-2">
+              <p className="text-[11px] text-base-500">Só mexa aqui se precisar ajustar manualmente um texto, dado bancário ou valor que a edição de itens acima não cobre.</p>
+              <div className="bg-[#f4f1e9] text-[#20241f] rounded-lg border border-base-700 px-8 py-8 flex flex-col" style={{ fontFamily: 'Georgia, serif' }}>
+                <div className="text-center leading-relaxed mb-2">
+                  {(client?.cabecalhoDeclaracao?.trim() || `${client?.name ?? ''}\nCNPJ: ${client?.cnpj ?? ''}`).split('\n').filter(Boolean).map((linha, idx) => (
+                    <p key={idx} className={idx === 0 ? 'font-bold text-[15px]' : 'text-[10.5px] text-[#4a4d47]'}>{linha}</p>
+                  ))}
+                </div>
+                <div className="h-px bg-[#b9beb0] mb-4" />
+
+                <p className="text-center font-extrabold text-[14px] tracking-wide">PROPOSTA READEQUADA</p>
+                <p className="text-center font-bold text-[11.5px] text-[#333] mb-4">{bidding.modalidade} Nº {bidding.numeroEdital ?? '—'}</p>
+
+                <table className="w-full text-[10.5px] mb-4">
+                  <tbody>
+                    <tr><td className="py-0.5 pr-2"><b>Razão Social:</b> {client?.name ?? '—'}</td><td className="py-0.5"><b>CNPJ:</b> {client?.cnpj ?? '—'}</td></tr>
+                    <tr><td className="py-0.5 pr-2"><b>I.E:</b> {client?.inscricaoEstadual ?? '—'}</td><td className="py-0.5"><b>Endereço:</b> {extrairLogradouroPreview(client?.address ?? '', client?.bairro)}</td></tr>
+                    <tr><td className="py-0.5 pr-2"><b>Bairro:</b> {client?.bairro ?? '—'}</td><td className="py-0.5"><b>Cidade:</b> {client?.cidade ?? '—'}</td></tr>
+                    <tr><td className="py-0.5 pr-2"><b>Telefone:</b> {client?.phone ?? '—'}</td><td className="py-0.5"><b>E-mail:</b> {client?.email ?? '—'}</td></tr>
+                  </tbody>
+                </table>
+
+                <div className="relative border-[1.5px] border-dashed border-accent-500/60 rounded px-2.5 pt-3 pb-2 mb-4">
+                  {podeEditar && statusProposta === 'rascunho' && <span className="absolute -top-2 left-2 bg-accent-500 text-white text-[8.5px] font-mono font-bold px-1.5 rounded-full">editável — só nesta proposta</span>}
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[10.5px]">
+                    <div className="flex items-center gap-1.5">
+                      <b className="shrink-0">Conta Bancária:</b>
+                      <input
+                        value={bancoNome}
+                        onChange={(e) => setBancoNome(e.target.value)}
+                        disabled={!podeEditar || statusProposta !== 'rascunho'}
+                        placeholder="—"
+                        className={`flex-1 min-w-0 bg-transparent border-b outline-none disabled:cursor-not-allowed ${bancoNome !== (bidding.propostaBancoNome ?? bancoNomePadrao) ? 'border-warning-500 border-b-2' : 'border-[#b9beb0]'}`}
+                        style={{ fontFamily: 'Georgia, serif' }}
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <b className="shrink-0">Ag:</b>
+                      <input
+                        value={bancoAgencia}
+                        onChange={(e) => setBancoAgencia(e.target.value)}
+                        disabled={!podeEditar || statusProposta !== 'rascunho'}
+                        placeholder="—"
+                        className={`w-16 shrink-0 bg-transparent border-b outline-none disabled:cursor-not-allowed ${bancoAgencia !== (bidding.propostaBancoAgencia ?? bancoAgenciaPadrao) ? 'border-warning-500 border-b-2' : 'border-[#b9beb0]'}`}
+                        style={{ fontFamily: 'Georgia, serif' }}
+                      />
+                      <b className="shrink-0">Conta Corrente:</b>
+                      <input
+                        value={bancoConta}
+                        onChange={(e) => setBancoConta(e.target.value)}
+                        disabled={!podeEditar || statusProposta !== 'rascunho'}
+                        placeholder="—"
+                        className={`flex-1 min-w-0 bg-transparent border-b outline-none disabled:cursor-not-allowed ${bancoConta !== (bidding.propostaBancoConta ?? bancoContaPadrao) ? 'border-warning-500 border-b-2' : 'border-[#b9beb0]'}`}
+                        style={{ fontFamily: 'Georgia, serif' }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="relative border-[1.5px] border-dashed border-accent-500/60 rounded px-2.5 py-2 mb-4">
+                  {podeEditar && statusProposta === 'rascunho' && <span className="absolute -top-2 left-2 bg-accent-500 text-white text-[8.5px] font-mono font-bold px-1.5 rounded-full">editável</span>}
+                  <textarea
+                    value={textoAbertura}
+                    onChange={(e) => setTextoAbertura(e.target.value)}
+                    disabled={!podeEditar || statusProposta !== 'rascunho'}
+                    rows={2}
+                    className="w-full bg-transparent text-[11px] leading-relaxed outline-none resize-none disabled:cursor-not-allowed"
+                    style={{ fontFamily: 'Georgia, serif' }}
+                  />
+                </div>
+
+                <div className="relative border-[1.5px] border-dashed border-accent-500/60 rounded px-2 pt-3 pb-1.5 mb-4">
+                  {podeEditar && statusProposta === 'rascunho' && <span className="absolute -top-2 left-2 bg-accent-500 text-white text-[8.5px] font-mono font-bold px-1.5 rounded-full">editável — clique numa célula</span>}
+                  <TopScrollTable>
+                    <table className="w-full text-[9.5px] border-collapse">
+                      <thead>
+                        <tr className="bg-[#e9e6da]">
+                          <th className="border border-[#b9beb0] px-1 py-1 font-bold">{porLotePreview ? 'Lote' : 'Item'}</th>
+                          <th className="border border-[#b9beb0] px-1 py-1 font-bold">Especificação</th>
+                          <th className="border border-[#b9beb0] px-1 py-1 font-bold">Modelo</th>
+                          <th className="border border-[#b9beb0] px-1 py-1 font-bold">Marca/Fabricante</th>
+                          <th className="border border-[#b9beb0] px-1 py-1 font-bold">Quant.</th>
+                          <th className="border border-[#b9beb0] px-1 py-1 font-bold">Valor Unit. R$</th>
+                          <th className="border border-[#b9beb0] px-1 py-1 font-bold">V. Total R$</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {linhasPreview.map((linha, idx) => linha.tipo === 'subtotal' ? (
+                          <tr key={`sub-${idx}`} className="bg-[#f1efe6] font-bold">
+                            <td colSpan={6} className="border border-[#b9beb0] px-1 py-1 text-right">Subtotal — Lote {linha.lote}</td>
+                            <td className="border border-[#b9beb0] px-1 py-1 text-right font-mono">{formatarNumeroPtBR(linha.total)}</td>
+                          </tr>
+                        ) : (
+                          <tr key={linha.item.id}>
+                            <td className="border border-[#b9beb0] px-1 py-1 text-center font-mono">{porLotePreview ? (linha.item.lote || '—') : linha.item.numeroItem}</td>
+                            <td className="border border-[#b9beb0] px-0.5 py-0.5">
+                              <input disabled={!podeEditar || statusProposta !== 'rascunho'} value={linha.item.descricao ?? ''} onChange={(e) => handleAlterarItemPreview(linha.item.id, { descricao: e.target.value })} className="w-full min-w-[140px] bg-transparent px-1 py-0.5 outline-none disabled:cursor-not-allowed" />
+                            </td>
+                            <td className={`border border-[#b9beb0] px-0.5 py-0.5 ${!linha.item.referencia?.trim() ? 'bg-warning-500/10' : ''}`}>
+                              <input disabled={!podeEditar || statusProposta !== 'rascunho'} value={linha.item.referencia ?? ''} onChange={(e) => handleAlterarItemPreview(linha.item.id, { referencia: e.target.value })} placeholder="⚠ vazio" className="w-full min-w-[70px] bg-transparent px-1 py-0.5 outline-none disabled:cursor-not-allowed placeholder:text-warning-500" />
+                            </td>
+                            <td className={`border border-[#b9beb0] px-0.5 py-0.5 ${!linha.item.marca?.trim() ? 'bg-warning-500/10' : ''}`}>
+                              <input disabled={!podeEditar || statusProposta !== 'rascunho'} value={linha.item.marca ?? ''} onChange={(e) => handleAlterarItemPreview(linha.item.id, { marca: e.target.value })} placeholder="⚠ vazio" className="w-full min-w-[70px] bg-transparent px-1 py-0.5 outline-none disabled:cursor-not-allowed placeholder:text-warning-500" />
+                            </td>
+                            <td className="border border-[#b9beb0] px-0.5 py-0.5">
+                              <input type="number" disabled={!podeEditar || statusProposta !== 'rascunho'} value={linha.item.quantidade ?? 0} onChange={(e) => handleAlterarItemPreview(linha.item.id, { quantidade: parseFloat(e.target.value) || 0 })} className="w-full min-w-[50px] bg-transparent px-1 py-0.5 text-right font-mono outline-none disabled:cursor-not-allowed" />
+                            </td>
+                            <td className="border border-[#b9beb0] px-0.5 py-0.5">
+                              <input type="number" step="0.01" disabled={!podeEditar || statusProposta !== 'rascunho'} value={linha.item.valorUnitarioOfertado ?? linha.item.valorUnitarioLicitado ?? 0} onChange={(e) => handleAlterarItemPreview(linha.item.id, { valorUnitarioOfertado: parseFloat(e.target.value) || 0 })} className="w-full min-w-[60px] bg-transparent px-1 py-0.5 text-right font-mono outline-none disabled:cursor-not-allowed" />
+                            </td>
+                            <td className="border border-[#b9beb0] px-1 py-1 text-right font-mono">{formatarNumeroPtBR((linha.item.quantidade ?? 0) * (linha.item.valorUnitarioOfertado ?? linha.item.valorUnitarioLicitado ?? 0))}</td>
+                          </tr>
+                        ))}
+                        <tr className="bg-[#e4e1d3] font-extrabold">
+                          <td colSpan={6} className="border border-[#b9beb0] px-1 py-1 text-right">Valor total da Proposta</td>
+                          <td className="border border-[#b9beb0] px-1 py-1 text-right font-mono">{formatarNumeroPtBR(totalGeralPreview)}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </TopScrollTable>
+                </div>
+
+                <div className="relative border-[1.5px] border-dashed border-accent-500/60 rounded px-2.5 py-2 mb-5">
+                  {podeEditar && statusProposta === 'rascunho' && <span className="absolute -top-2 left-2 bg-accent-500 text-white text-[8.5px] font-mono font-bold px-1.5 rounded-full">editável</span>}
+                  <textarea
+                    value={textoFechamento}
+                    onChange={(e) => setTextoFechamento(e.target.value)}
+                    disabled={!podeEditar || statusProposta !== 'rascunho'}
+                    rows={6}
+                    className="w-full bg-transparent text-[11px] leading-relaxed outline-none resize-none disabled:cursor-not-allowed"
+                    style={{ fontFamily: 'Georgia, serif' }}
+                  />
+                </div>
+
+                <p className="text-right font-bold text-[11px] mb-6">{client?.cidade || '[cidade]'}, {new Date().toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' })}.</p>
+                <div className="text-[10.5px] leading-loose">
+                  <div className="w-[280px] border-t border-[#333] mb-1" />
+                  Assinatura do representante legal<br />
+                  Nome: {client?.responsavelNome ?? '—'}<br />
+                  CPF: {client?.responsavelCpf ?? '—'}<br />
+                  Cargo: {client?.responsavelCargo ?? '—'}
+                </div>
+              </div>
+              {podeEditar && statusProposta === 'rascunho' && (
+                <p className="text-[11px] text-base-500">Alterações aqui entram no mesmo <strong className="text-base-300">Salvar</strong> lá em cima — não precisa de botão próprio.</p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       <HistoricoVersoes biddingId={bidding.id} />
+
+      <ConfirmDialog
+        open={confirmandoSalvar}
+        title="Confirmar alterações"
+        description={descricaoConfirmacaoSalvar}
+        confirmLabel="Sim, salvar alterações"
+        isLoading={salvandoTudo}
+        onCancel={() => setConfirmandoSalvar(false)}
+        onConfirm={handleConfirmarSalvar}
+      />
 
       <UnlockWithPasswordDialog
         open={mostrandoUnlockItens}
@@ -1754,6 +1490,439 @@ function AbaProposta({ bidding }: { bidding: Bidding }) {
         entityId={bidding.id}
         onCancel={() => setMostrandoUnlockItens(false)}
         onUnlocked={() => { desbloquear(); setMostrandoUnlockItens(false) }}
+      />
+    </div>
+  )
+}
+
+// Aba "Proposta Readequada" — o resultado: gerar o documento final (Word +
+// PDF juntos, sempre sincronizados), importar a versão assinada pelo
+// cliente, e conferir como ficou. Itens e textos já vêm prontos da aba
+// "Readequar Proposta" — aqui não se edita nada deles, só se gera/importa/
+// confere em cima do que já foi salvo lá.
+function AbaPropostaReadequada({ bidding }: { bidding: Bidding }) {
+  const { items } = useBiddingItemsDaLicitacao(bidding.id)
+  const { nivel, carregando: carregandoPermissao } = usePermissaoFerramenta('licitacoes')
+  const podeEditar = nivel === 'edicao' && !carregandoPermissao
+  const { updateBidding } = useBiddings()
+  const { clients } = useClients()
+  const client = clients.find((c) => c.id === bidding.clientId)
+  const { showToast } = useToast()
+
+  const { files: anexosProposta, uploadFile: uploadAnexoProposta, recategorizarFile: recategorizarAnexoProposta, getDownloadUrl: getAnexoUrlProposta } = useAttachedFiles('licitacao', bidding.id)
+  const propostaReadequada = anexosProposta.find((f) => f.category === 'Proposta Readequada')
+  const versoesAnterioresProposta = anexosProposta
+    .filter((f) => f.category === 'Proposta Readequada (versão anterior)')
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+
+  const [gerandoDocx, setGerandoDocx] = useState<'novo' | 'ajustado' | null>(null)
+  const [erroDocx, setErroDocx] = useState<string | null>(null)
+  const [gerandoPdfProposta, setGerandoPdfProposta] = useState(false)
+  const [pdfPropostaPreview, setPdfPropostaPreview] = useState<{ url: string; nome: string } | null>(null)
+  const [enviandoPropostaAssinada, setEnviandoPropostaAssinada] = useState(false)
+  const [confirmandoGerarSemCampos, setConfirmandoGerarSemCampos] = useState<{ resetarTexto: boolean } | null>(null)
+  const [confirmandoReabrir, setConfirmandoReabrir] = useState(false)
+  const [visualizandoAssinada, setVisualizandoAssinada] = useState(false)
+  const [urlVisualizarAssinada, setUrlVisualizarAssinada] = useState<string | null>(null)
+  const [previaConferenciaAberta, setPreviaConferenciaAberta] = useState(false)
+
+  const statusProposta: 'rascunho' | 'assinado' = bidding.propostaReadequadaAssinadaEm ? 'assinado' : 'rascunho'
+  const passoProposta = statusProposta === 'assinado' ? 1 : 0
+
+  const handleAbrirAnexoProposta = async (anexo: { storagePath: string }) => {
+    try {
+      const url = await getAnexoUrlProposta(anexo.storagePath)
+      window.open(url, '_blank')
+    } catch (err) {
+      showToast(`Erro ao abrir o arquivo: ${err instanceof Error ? err.message : String(err)}`, 'error')
+    }
+  }
+
+  const handleAlternarVisualizarAssinada = async () => {
+    if (visualizandoAssinada) { setVisualizandoAssinada(false); return }
+    if (!propostaReadequada) return
+    try {
+      const url = await getAnexoUrlProposta(propostaReadequada.storagePath)
+      setUrlVisualizarAssinada(url)
+      setVisualizandoAssinada(true)
+    } catch (err) {
+      showToast(`Erro ao carregar a pré-visualização: ${err instanceof Error ? err.message : String(err)}`, 'error')
+    }
+  }
+
+  // Gera o .docx e o PDF a partir dos itens/valores e do texto de abertura/
+  // fechamento já salvos na aba Readequar Proposta — os dois formatos agora
+  // são gerados JUNTOS, sempre sincronizados (achado da simulação: antes
+  // eram dois botões independentes, que podiam ficar com dados diferentes
+  // um do outro sem nenhum aviso). Também serve pra "Reabrir e Gerar
+  // Novamente" quando a proposta já está assinada — só desfaz o vínculo com
+  // a assinatura, sem resetar texto/banco.
+  const gerarPropostaCompleta = async (opts: { resetarTexto: boolean }) => {
+    setGerandoDocx(opts.resetarTexto ? 'novo' : 'ajustado')
+    setErroDocx(null)
+    try {
+      if (opts.resetarTexto) {
+        await updateBidding.mutateAsync({
+          bidding: {
+            ...bidding,
+            propostaReadequadaAssinadaEm: null,
+            propostaTextoAbertura: null,
+            propostaTextoFechamento: null,
+            propostaBancoNome: null,
+            propostaBancoAgencia: null,
+            propostaBancoConta: null,
+          },
+          items: [],
+        })
+      } else if (bidding.propostaReadequadaAssinadaEm) {
+        await updateBidding.mutateAsync({ bidding: { ...bidding, propostaReadequadaAssinadaEm: null }, items: [] })
+      }
+
+      const { data: { session } } = await supabase.auth.getSession()
+      const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL
+
+      const resWord = await fetch(`${SUPABASE_URL}/functions/v1/gerar-proposta`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session?.access_token}` },
+        body: JSON.stringify({ clientId: bidding.clientId, biddingId: bidding.id, tipo: 'readequada' }),
+      })
+      const resultadoWord = await resWord.json()
+      if (!resWord.ok || resultadoWord.error) throw new Error(resultadoWord.error || 'Erro desconhecido ao gerar o Word')
+
+      const bytesWord = Uint8Array.from(atob(resultadoWord.fileBase64), (c) => c.charCodeAt(0))
+      const blobWord = new Blob([bytesWord], { type: resultadoWord.mimeType })
+      // CORREÇÃO DE BUG (achado da perícia, preservado): relê os anexos
+      // direto do banco bem antes de decidir o que arquivar, em vez de usar
+      // o `propostaReadequada` do cache — encurta a janela de corrida de
+      // duas abas gerando ao mesmo tempo.
+      const { data: anexosAtuais } = await supabase
+        .from('attached_files')
+        .select('*')
+        .eq('entity_type', 'licitacao')
+        .eq('entity_id', bidding.id)
+        .eq('category', 'Proposta Readequada')
+        .order('created_at', { ascending: false })
+        .limit(1)
+      const arquivoAntigo = anexosAtuais && anexosAtuais.length > 0 ? fromFileRow(anexosAtuais[0]) : null
+      const fileWord = new File([blobWord], resultadoWord.fileName || 'proposta-readequada.docx', { type: resultadoWord.mimeType })
+      await uploadAnexoProposta.mutateAsync({ file: fileWord, category: 'Proposta Readequada' })
+      if (arquivoAntigo) {
+        // CORREÇÃO DE BUG (achado da simulação): antes só guardava a versão
+        // anterior se o usuário lembrasse de marcar uma caixinha — agora é
+        // sempre automático, igual já acontece com o histórico dos itens.
+        await recategorizarAnexoProposta.mutateAsync({ file: arquivoAntigo, novaCategoria: 'Proposta Readequada (versão anterior)' })
+      }
+
+      setGerandoPdfProposta(true)
+      const resPdf = await fetch(`${SUPABASE_URL}/functions/v1/gerar-proposta-pdf`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session?.access_token}` },
+        body: JSON.stringify({ clientId: bidding.clientId, biddingId: bidding.id }),
+      })
+      const resultadoPdf = await resPdf.json()
+      if (!resPdf.ok || resultadoPdf.error) throw new Error(resultadoPdf.error || 'Erro desconhecido ao gerar o PDF')
+      const bytesPdf = Uint8Array.from(atob(resultadoPdf.fileBase64), (c) => c.charCodeAt(0))
+      const blobPdf = new Blob([bytesPdf], { type: resultadoPdf.mimeType })
+      setPdfPropostaPreview((atual) => {
+        if (atual) URL.revokeObjectURL(atual.url)
+        return { url: URL.createObjectURL(blobPdf), nome: resultadoPdf.fileName || 'Proposta_Readequada.pdf' }
+      })
+
+      showToast('Word e PDF gerados com sucesso.')
+    } catch (err) {
+      setErroDocx(err instanceof Error ? err.message : String(err))
+    } finally {
+      setGerandoDocx(null)
+      setGerandoPdfProposta(false)
+    }
+  }
+
+  const itensParaGerar = items.some((i) => i.ganhou) ? items.filter((i) => i.ganhou) : items
+  const itensSemMarcaModelo = itensParaGerar.filter((i) => !i.marca?.trim() || !i.referencia?.trim())
+
+  const handleClicarGerar = (resetarTexto: boolean) => {
+    if (itensSemMarcaModelo.length > 0) setConfirmandoGerarSemCampos({ resetarTexto })
+    else gerarPropostaCompleta({ resetarTexto })
+  }
+  const handleConfirmarGerarSemCampos = () => {
+    if (!confirmandoGerarSemCampos) return
+    const opts = confirmandoGerarSemCampos
+    setConfirmandoGerarSemCampos(null)
+    gerarPropostaCompleta(opts)
+  }
+
+  const handleBaixarPdfPropostaGerado = () => {
+    if (!pdfPropostaPreview) return
+    const a = document.createElement('a')
+    a.href = pdfPropostaPreview.url
+    a.download = pdfPropostaPreview.nome
+    a.click()
+  }
+
+  // Importa direto a proposta já assinada pelo cliente — substitui o
+  // arquivo em "Proposta Readequada" (mesma categoria que já alimenta o ZIP
+  // de Documentos Finais, então não precisa de mais nada pra aparecer lá).
+  const handleImportarPropostaAssinada = async (file: File) => {
+    setEnviandoPropostaAssinada(true)
+    setPdfPropostaPreview((atual) => { if (atual) URL.revokeObjectURL(atual.url); return null })
+    try {
+      const antigo = propostaReadequada
+      await uploadAnexoProposta.mutateAsync({ file, category: 'Proposta Readequada' })
+      if (antigo) await recategorizarAnexoProposta.mutateAsync({ file: antigo, novaCategoria: 'Proposta Readequada (versão anterior)' })
+      await updateBidding.mutateAsync({ bidding: { ...bidding, propostaReadequadaAssinadaEm: new Date().toISOString() }, items: [] })
+      showToast('Proposta assinada importada — já disponível no ZIP de Documentos Finais.')
+    } catch (err) {
+      showToast(`Erro ao importar a proposta assinada: ${err instanceof Error ? err.message : String(err)}`, 'error')
+    } finally {
+      setEnviandoPropostaAssinada(false)
+    }
+  }
+
+  // CORREÇÃO DE BUG (achado da simulação): antes, depois de importar a
+  // proposta assinada, não existia mais nenhum botão na tela capaz de
+  // desfazer isso — "Gerar Word"/"Gerar Proposta Novamente" (a única coisa
+  // que zera propostaReadequadaAssinadaEm) só aparecia com statusProposta
+  // === 'rascunho'. Quem importasse o PDF errado, ou precisasse reabrir pra
+  // ajustar, ficava travado sem solução na tela.
+  const handleConfirmarReabrir = async () => {
+    setConfirmandoReabrir(false)
+    try {
+      await updateBidding.mutateAsync({ bidding: { ...bidding, propostaReadequadaAssinadaEm: null }, items: [] })
+      showToast('Proposta reaberta — gere novamente quando terminar os ajustes.')
+    } catch (err) {
+      showToast(`Erro ao reabrir: ${err instanceof Error ? err.message : String(err)}`, 'error')
+    }
+  }
+
+  const porLotePreview = bidding.tipoDisputa === 'Lote'
+  const { linhas: linhasPreview, total: totalGeralPreview } = useMemo(
+    () => buildLinhasPreviewProposta(items, porLotePreview),
+    [items, porLotePreview]
+  )
+
+  // Sinal de "o Word/PDF baixáveis podem estar desatualizados": algum item
+  // foi alterado (e salvo) depois que o Word atual foi gerado.
+  const maxItemAtualizadoEm = items.reduce((max, i) => (i.updatedAt > max ? i.updatedAt : max), '')
+  const propostaDesatualizada = !!propostaReadequada && maxItemAtualizadoEm > propostaReadequada.createdAt
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="bg-base-850/60 border border-base-800 rounded-xl p-4 flex flex-col gap-3">
+        <p className="text-[10px] uppercase tracking-wider text-base-500 font-bold">Proposta</p>
+
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {(['Proposta Gerada', 'Assinada e Importada'] as const).map((label, idx) => (
+            <div key={label} className="flex items-center gap-1.5">
+              {idx > 0 && <span className={`w-4 h-px ${idx <= passoProposta ? 'bg-positive-500' : 'bg-base-700'}`} />}
+              <div className="flex items-center gap-1">
+                <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-bold font-mono shrink-0 ${
+                  idx < passoProposta ? 'bg-positive-500 text-base-950' : idx === passoProposta ? 'bg-accent-500 text-base-950' : 'bg-base-800 border border-base-700 text-base-500'
+                }`}>
+                  {idx < passoProposta ? <Check className="w-2.5 h-2.5" /> : idx + 1}
+                </span>
+                <span className={`text-[10.5px] font-semibold ${idx <= passoProposta ? 'text-base-300' : 'text-base-600'}`}>{label}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="flex flex-col gap-2 bg-base-900/50 border border-base-800 rounded-xl px-4 py-3">
+          <p className="text-[10px] font-bold text-base-500 uppercase tracking-wider">Proposta Readequada</p>
+
+          {statusProposta === 'rascunho' ? (
+            <>
+              <div className="flex items-center gap-2 flex-wrap">
+                {podeEditar && items.length > 0 && (
+                  <button onClick={() => handleClicarGerar(false)} disabled={!!gerandoDocx} className="flex items-center gap-1.5 text-[11px] font-semibold text-base-950 bg-accent-500 hover:bg-accent-400 rounded-lg px-2.5 py-1.5 transition disabled:opacity-60">
+                    {gerandoDocx === 'ajustado' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
+                    {gerandoDocx === 'ajustado' ? (gerandoPdfProposta ? 'Gerando PDF...' : 'Gerando Word...') : 'Gerar Proposta (Word + PDF)'}
+                  </button>
+                )}
+                {propostaReadequada && (
+                  <button onClick={() => handleAbrirAnexoProposta(propostaReadequada)} className="flex items-center gap-1.5 text-[11px] font-semibold text-base-300 hover:text-base-100 bg-base-900 border border-base-700 rounded-lg px-2.5 py-1.5 transition">
+                    <Download className="w-3.5 h-3.5" /> Baixar Word
+                  </button>
+                )}
+                {pdfPropostaPreview && (
+                  <button onClick={handleBaixarPdfPropostaGerado} className="flex items-center gap-1.5 text-[11px] font-semibold text-base-300 hover:text-base-100 bg-base-900 border border-base-700 rounded-lg px-2.5 py-1.5 transition">
+                    <Download className="w-3.5 h-3.5" /> Baixar PDF
+                  </button>
+                )}
+                {podeEditar && propostaReadequada && (
+                  <label className="flex items-center gap-1.5 text-[11px] font-semibold text-base-300 hover:text-base-100 bg-base-900 border border-base-700 rounded-lg px-2.5 py-1.5 transition cursor-pointer">
+                    {enviandoPropostaAssinada ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                    {enviandoPropostaAssinada ? 'Importando...' : 'Importar Proposta Assinada'}
+                    <input type="file" accept=".pdf" className="hidden" disabled={enviandoPropostaAssinada} onChange={(e) => { const f = e.target.files?.[0]; if (f) handleImportarPropostaAssinada(f); e.target.value = '' }} />
+                  </label>
+                )}
+                {podeEditar && propostaReadequada && (
+                  <button
+                    onClick={() => handleClicarGerar(true)} disabled={!!gerandoDocx}
+                    title="Reseta o texto e a proposta pro padrão e gera do zero — use só se algo ficou bagunçado, não é o caminho normal"
+                    className="flex items-center gap-1 text-[10.5px] font-semibold text-base-500 hover:text-base-300 transition ml-auto shrink-0"
+                  >
+                    {gerandoDocx === 'novo' ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                    {gerandoDocx === 'novo' ? 'Gerando...' : 'Gerar Proposta Novamente'}
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-base-500">Word e PDF são gerados juntos, sempre sincronizados. A versão anterior é guardada automaticamente em "Versões anteriores" a cada nova geração.</p>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="flex items-center gap-1.5 text-[11px] font-bold text-positive-400 bg-positive-500/10 border border-positive-500/25 rounded-full px-2.5 py-1">
+                  <Check className="w-3.5 h-3.5" /> Proposta Assinada Importada
+                </span>
+                <div className="flex items-center gap-2">
+                  {propostaReadequada && (
+                    <button onClick={handleAlternarVisualizarAssinada} className="flex items-center gap-1.5 text-[11px] font-semibold text-base-300 hover:text-base-100 bg-base-900 border border-base-700 rounded-lg px-2.5 py-1.5 transition">
+                      <Eye className="w-3.5 h-3.5" /> {visualizandoAssinada ? 'Ocultar' : 'Visualizar'}
+                    </button>
+                  )}
+                  {propostaReadequada && (
+                    <button onClick={() => handleAbrirAnexoProposta(propostaReadequada)} className="flex items-center gap-1.5 text-[11px] font-semibold text-base-300 hover:text-base-100 bg-base-900 border border-base-700 rounded-lg px-2.5 py-1.5 transition">
+                      <Download className="w-3.5 h-3.5" /> Baixar Proposta Assinada
+                    </button>
+                  )}
+                </div>
+              </div>
+              {visualizandoAssinada && urlVisualizarAssinada && (
+                <iframe src={urlVisualizarAssinada} title="Proposta assinada" className="w-full h-[480px] rounded-lg border border-base-700 bg-base-100" />
+              )}
+              {podeEditar && (
+                <div className="bg-warning-500/10 border border-warning-500/30 rounded-lg p-3 flex flex-col gap-2">
+                  <p className="text-[11.5px] text-warning-300">Importou o PDF errado, ou precisa reabrir pra ajustar algo? A opção abaixo desfaz o vínculo com a proposta assinada atual — o arquivo já importado continua salvo, só deixa de estar marcado como a proposta oficial.</p>
+                  <button onClick={() => setConfirmandoReabrir(true)} className="self-start flex items-center gap-1.5 text-[11px] font-semibold text-warning-400 hover:text-warning-300 bg-warning-500/10 border border-warning-500/40 rounded-lg px-2.5 py-1.5 transition">
+                    <RefreshCw className="w-3.5 h-3.5" /> Reabrir e Gerar Novamente
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+
+          {erroDocx && <p className="text-[11.5px] text-negative-400">{erroDocx}</p>}
+          {versoesAnterioresProposta.length > 0 && (
+            <div className="flex flex-col gap-1 pt-2 mt-1 border-t border-base-800">
+              <p className="text-[10px] font-bold text-base-500 uppercase tracking-wider">Versões anteriores <span className="normal-case font-normal text-base-600">(guardadas automaticamente)</span></p>
+              {versoesAnterioresProposta.map((v) => (
+                <div key={v.id} className="flex items-center justify-between gap-2 text-[11px] text-base-400">
+                  <span className="truncate">{v.name}</span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-base-600 font-mono">{new Date(v.createdAt).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                    <button onClick={() => handleAbrirAnexoProposta(v)} className="flex items-center gap-1 text-accent-400 hover:text-accent-300 font-semibold">
+                      <Download className="w-3 h-3" /> Baixar
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {items.length > 0 && (
+        <div className="bg-base-850/60 border border-base-800 rounded-xl">
+          <button type="button" onClick={() => setPreviaConferenciaAberta((v) => !v)} className="w-full p-4 flex items-center justify-between gap-3 text-left">
+            <span className="flex items-center gap-2">
+              <ChevronDown className={`w-3.5 h-3.5 text-base-500 transition ${previaConferenciaAberta ? 'rotate-180' : ''}`} />
+              <span className="text-[10px] uppercase tracking-wider text-base-500 font-bold">Prévia — como o Word gerado vai ficar</span>
+              <span className="text-[9px] font-bold uppercase tracking-wider text-base-500 bg-base-900 border border-base-700 rounded-full px-2 py-0.5">Somente leitura</span>
+            </span>
+          </button>
+          {previaConferenciaAberta && (
+            <div className="px-4 pb-4 flex flex-col gap-2">
+              {propostaDesatualizada && (
+                <div className="flex items-start gap-2 bg-warning-500/10 border border-warning-500/30 rounded-lg p-2.5">
+                  <AlertCircle className="w-3.5 h-3.5 text-warning-400 shrink-0 mt-0.5" />
+                  <p className="text-[11px] text-warning-300">Há mudanças nos itens feitas depois da última geração — esta prévia já mostra os dados atuais, mas o Word/PDF baixáveis acima ainda são da versão anterior. Gere a proposta de novo pra atualizar os arquivos.</p>
+                </div>
+              )}
+              <div className="bg-[#f4f1e9] text-[#20241f] rounded-lg border border-base-700 px-8 py-8 flex flex-col" style={{ fontFamily: 'Georgia, serif' }}>
+                <div className="text-center leading-relaxed mb-2">
+                  {(client?.cabecalhoDeclaracao?.trim() || `${client?.name ?? ''}\nCNPJ: ${client?.cnpj ?? ''}`).split('\n').filter(Boolean).map((linha, idx) => (
+                    <p key={idx} className={idx === 0 ? 'font-bold text-[15px]' : 'text-[10.5px] text-[#4a4d47]'}>{linha}</p>
+                  ))}
+                </div>
+                <div className="h-px bg-[#b9beb0] mb-4" />
+                <p className="text-center font-extrabold text-[14px] tracking-wide">PROPOSTA READEQUADA</p>
+                <p className="text-center font-bold text-[11.5px] text-[#333] mb-4">{bidding.modalidade} Nº {bidding.numeroEdital ?? '—'}</p>
+                <table className="w-full text-[10.5px] mb-4">
+                  <tbody>
+                    <tr><td className="py-0.5 pr-2"><b>Razão Social:</b> {client?.name ?? '—'}</td><td className="py-0.5"><b>CNPJ:</b> {client?.cnpj ?? '—'}</td></tr>
+                    <tr><td className="py-0.5 pr-2"><b>I.E:</b> {client?.inscricaoEstadual ?? '—'}</td><td className="py-0.5"><b>Endereço:</b> {extrairLogradouroPreview(client?.address ?? '', client?.bairro)}</td></tr>
+                    <tr><td className="py-0.5 pr-2"><b>Bairro:</b> {client?.bairro ?? '—'}</td><td className="py-0.5"><b>Cidade:</b> {client?.cidade ?? '—'}</td></tr>
+                    <tr><td className="py-0.5 pr-2"><b>Telefone:</b> {client?.phone ?? '—'}</td><td className="py-0.5"><b>E-mail:</b> {client?.email ?? '—'}</td></tr>
+                  </tbody>
+                </table>
+                <div className="border-[1.5px] border-base-700/40 rounded px-2.5 pt-3 pb-2 mb-4">
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[10.5px]">
+                    <div><b>Conta Bancária:</b> {bidding.propostaBancoNome || client?.bancoNome || '—'}</div>
+                    <div><b>Ag:</b> {bidding.propostaBancoAgencia || client?.bancoAgencia || '—'} &nbsp; <b>Conta Corrente:</b> {bidding.propostaBancoConta || client?.bancoConta || '—'}</div>
+                  </div>
+                </div>
+                <p className="text-[11px] leading-relaxed mb-4 whitespace-pre-line">{bidding.propostaTextoAbertura ?? textoAberturaPadraoProposta(bidding)}</p>
+                <TopScrollTable>
+                  <table className="w-full text-[9.5px] border-collapse mb-4">
+                    <thead>
+                      <tr className="bg-[#e9e6da]">
+                        <th className="border border-[#b9beb0] px-1 py-1 font-bold">{porLotePreview ? 'Lote' : 'Item'}</th>
+                        <th className="border border-[#b9beb0] px-1 py-1 font-bold">Especificação</th>
+                        <th className="border border-[#b9beb0] px-1 py-1 font-bold">Modelo</th>
+                        <th className="border border-[#b9beb0] px-1 py-1 font-bold">Marca/Fabricante</th>
+                        <th className="border border-[#b9beb0] px-1 py-1 font-bold">Quant.</th>
+                        <th className="border border-[#b9beb0] px-1 py-1 font-bold">Valor Unit. R$</th>
+                        <th className="border border-[#b9beb0] px-1 py-1 font-bold">V. Total R$</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {linhasPreview.map((linha, idx) => linha.tipo === 'subtotal' ? (
+                        <tr key={`sub-${idx}`} className="bg-[#f1efe6] font-bold">
+                          <td colSpan={6} className="border border-[#b9beb0] px-1 py-1 text-right">Subtotal — Lote {linha.lote}</td>
+                          <td className="border border-[#b9beb0] px-1 py-1 text-right font-mono">{formatarNumeroPtBR(linha.total)}</td>
+                        </tr>
+                      ) : (
+                        <tr key={linha.item.id} className={(!linha.item.marca?.trim() || !linha.item.referencia?.trim()) ? 'bg-warning-500/15' : ''}>
+                          <td className="border border-[#b9beb0] px-1 py-1 text-center font-mono">{porLotePreview ? (linha.item.lote || '—') : linha.item.numeroItem}</td>
+                          <td className="border border-[#b9beb0] px-1 py-1">{linha.item.descricao}</td>
+                          <td className="border border-[#b9beb0] px-1 py-1">{linha.item.referencia?.trim() || <span className="text-[#92400e] font-bold">⚠ vazio</span>}</td>
+                          <td className="border border-[#b9beb0] px-1 py-1">{linha.item.marca?.trim() || <span className="text-[#92400e] font-bold">⚠ vazio</span>}</td>
+                          <td className="border border-[#b9beb0] px-1 py-1 text-right font-mono">{linha.item.quantidade}</td>
+                          <td className="border border-[#b9beb0] px-1 py-1 text-right font-mono">{formatarNumeroPtBR(linha.item.valorUnitarioOfertado ?? linha.item.valorUnitarioLicitado ?? 0)}</td>
+                          <td className="border border-[#b9beb0] px-1 py-1 text-right font-mono">{formatarNumeroPtBR((linha.item.quantidade ?? 0) * (linha.item.valorUnitarioOfertado ?? linha.item.valorUnitarioLicitado ?? 0))}</td>
+                        </tr>
+                      ))}
+                      <tr className="bg-[#e4e1d3] font-extrabold">
+                        <td colSpan={6} className="border border-[#b9beb0] px-1 py-1 text-right">Valor total da Proposta</td>
+                        <td className="border border-[#b9beb0] px-1 py-1 text-right font-mono">{formatarNumeroPtBR(totalGeralPreview)}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </TopScrollTable>
+                <p className="text-[11px] leading-relaxed whitespace-pre-line">{bidding.propostaTextoFechamento ?? textoFechamentoPadraoProposta(bidding)}</p>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={!!confirmandoGerarSemCampos}
+        title="Itens sem Marca/Modelo"
+        description={`${itensSemMarcaModelo.length} item(ns) está(ão) sem Marca e/ou Modelo preenchidos (ex: "${itensSemMarcaModelo[0]?.descricao ?? ''}"). Tem certeza que quer gerar a proposta sem preencher esses campos? Se for só um ajuste/simulação, sem problema continuar.`}
+        confirmLabel="Gerar mesmo assim"
+        onCancel={() => setConfirmandoGerarSemCampos(null)}
+        onConfirm={handleConfirmarGerarSemCampos}
+      />
+
+      <ConfirmDialog
+        open={confirmandoReabrir}
+        title="Reabrir proposta assinada?"
+        description="A proposta assinada atual deixa de estar vinculada como a versão oficial — o arquivo continua salvo e acessível, só perde esse status. A aba volta pro modo rascunho, pronta pra gerar de novo."
+        confirmLabel="Sim, reabrir"
+        danger
+        onCancel={() => setConfirmandoReabrir(false)}
+        onConfirm={handleConfirmarReabrir}
       />
     </div>
   )
@@ -2177,7 +2346,8 @@ function AbaPrecificacao({ bidding }: { bidding: Bidding }) {
 // Nada aqui grava sozinho no banco — é só calculadora de apoio durante a
 // sessão — exceto o botão opcional "Usar na Proposta Readequada", que
 // aplica o último lance digitado como Vl. Unit. Ofertado daquele item
-// (reaproveita o mesmo sincronizarItens por diff já usado na AbaProposta).
+// (reaproveita o mesmo sincronizarItens por diff já usado em
+// AbaReadequarProposta).
 function AbaSessaoAoVivo({ bidding }: { bidding: Bidding }) {
   const { items, isLoading, sincronizarItens } = useBiddingItemsDaLicitacao(bidding.id)
   const { analysis } = useBiddingAnalysis(bidding.id)
@@ -3717,7 +3887,9 @@ export default function LicitacaoPage() {
 
         {aba === 'precificacao' && <AbaPrecificacao bidding={bidding} />}
 
-        {aba === 'proposta' && <AbaProposta bidding={bidding} />}
+        {aba === 'proposta' && <AbaReadequarProposta bidding={bidding} />}
+
+        {aba === 'proposta-readequada' && <AbaPropostaReadequada bidding={bidding} />}
 
         {aba === 'documentos' && (
           <>

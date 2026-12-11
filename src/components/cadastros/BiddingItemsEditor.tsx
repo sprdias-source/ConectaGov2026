@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Plus, Trash2, Upload, FileSpreadsheet, Lock } from 'lucide-react'
+import { Plus, Trash2, Upload, FileSpreadsheet, Lock, AlertTriangle } from 'lucide-react'
 import * as XLSX from 'xlsx'
 import { Input } from '../ui/FormControls'
 import { parseFlexibleNumber, compararNumeroItem } from '../../lib/numberParsing'
@@ -52,23 +52,44 @@ function ajustarAlturaTextarea(el: HTMLTextAreaElement | null) {
 // tabela inteira a ficar enorme), o campo tem uma largura fixa modesta e
 // QUEBRA LINHA quando o texto não cabe, crescendo em altura em vez de em
 // largura.
+// `status` é opt-in (ver prop `alertarCamposVazios`/`savedById` de
+// BiddingItemsEditor) — fora da aba Readequar Proposta nenhum chamador passa
+// isso, então o campo continua com a borda padrão de sempre.
+// 'missing' (contorno laranja tracejado) avisa que o campo está vazio e
+// precisa ser preenchido; 'changed' (contorno laranja sólido) avisa que o
+// valor já foi alterado em relação ao que está salvo no banco, ainda
+// pendente de confirmar no botão Salvar.
+function bordaStatus(status?: 'changed' | 'missing') {
+  if (status === 'missing') return 'border-warning-500 border-dashed bg-warning-500/5'
+  if (status === 'changed') return 'border-warning-500 ring-1 ring-warning-500/30'
+  return 'border-base-700'
+}
+
 function CampoTextoQuebraLinha({
-  value, onChange, placeholder, className = '',
+  value, onChange, placeholder, className = '', status,
 }: {
   value: string
   onChange: (value: string) => void
   placeholder?: string
   className?: string
+  status?: 'changed' | 'missing'
 }) {
   return (
-    <textarea
-      ref={ajustarAlturaTextarea}
-      rows={1}
-      value={value}
-      onChange={(e) => { ajustarAlturaTextarea(e.currentTarget); onChange(e.target.value) }}
-      placeholder={placeholder}
-      className={`w-full resize-none overflow-hidden bg-base-850 border border-base-700 rounded-lg px-2 py-1 text-[12px] leading-snug text-base-100 placeholder:text-base-500 focus:border-accent-400 focus:ring-1 focus:ring-accent-400/30 outline-none transition ${className}`}
-    />
+    <div>
+      <textarea
+        ref={ajustarAlturaTextarea}
+        rows={1}
+        value={value}
+        onChange={(e) => { ajustarAlturaTextarea(e.currentTarget); onChange(e.target.value) }}
+        placeholder={placeholder}
+        className={`w-full resize-none overflow-hidden bg-base-850 border rounded-lg px-2 py-1 text-[12px] leading-snug text-base-100 placeholder:text-base-500 focus:border-accent-400 focus:ring-1 focus:ring-accent-400/30 outline-none transition ${bordaStatus(status)} ${className}`}
+      />
+      {status === 'missing' && (
+        <p className="flex items-center gap-1 text-[9.5px] text-warning-400 mt-0.5">
+          <AlertTriangle className="w-2.5 h-2.5 shrink-0" /> Não preenchido
+        </p>
+      )}
+    </div>
   )
 }
 
@@ -81,11 +102,12 @@ function CampoTextoQuebraLinha({
 // useEffect pra ressincronizar quando o item muda por fora (import de
 // Excel, autosave recarregando os itens).
 function CampoValorMonetario({
-  value, onChange, placeholder = '0,00',
+  value, onChange, placeholder = '0,00', status,
 }: {
   value: number | null | undefined
   onChange: (value: number | undefined) => void
   placeholder?: string
+  status?: 'changed' | 'missing'
 }) {
   const display = value == null ? '' : (value).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
@@ -105,7 +127,7 @@ function CampoValorMonetario({
         onChange={() => {}}
         onInput={handleInput}
         placeholder={placeholder}
-        className="w-full bg-base-850 border border-base-700 rounded-lg pl-6 pr-2 py-1 text-[12px] text-base-100 placeholder:text-base-500 focus:border-accent-400 focus:ring-1 focus:ring-accent-400/30 outline-none transition text-right font-mono tabular-nums"
+        className={`w-full bg-base-850 border rounded-lg pl-6 pr-2 py-1 text-[12px] text-base-100 placeholder:text-base-500 focus:border-accent-400 focus:ring-1 focus:ring-accent-400/30 outline-none transition text-right font-mono tabular-nums ${bordaStatus(status)}`}
       />
     </div>
   )
@@ -134,7 +156,7 @@ function CampoQuantidade({
 }
 
 export default function BiddingItemsEditor({
-  items, onChange, tipoDisputa, travarValorLicitado,
+  items, onChange, tipoDisputa, travarValorLicitado, savedById, alertarCamposVazios,
 }: {
   items: Partial<BiddingItem>[]
   onChange: (items: Partial<BiddingItem>[]) => void
@@ -144,6 +166,18 @@ export default function BiddingItemsEditor({
   // sem querer. No cadastro inicial da licitação (BiddingFormModal) esse
   // valor ainda está sendo digitado pela primeira vez, então continua editável.
   travarValorLicitado?: boolean
+  // Os dois a seguir só são passados pela aba Readequar Proposta (achado da
+  // simulação com o usuário: "o sistema se perdendo" ao editar itens e
+  // Marca/Modelo chegando em branco na proposta final). Em qualquer outro
+  // lugar que usa este editor (BiddingFormModal), ficam undefined e nada
+  // muda visualmente.
+  //
+  // savedById: estado já confirmado no banco pra cada item (por id) — usado
+  // só pra destacar em laranja o campo que foi alterado e ainda não foi
+  // salvo (o "Salvar" fica no componente pai, que já tem o botão único).
+  savedById?: Map<string, BiddingItem>
+  // alertarCamposVazios: liga o aviso "Não preenchido" em Marca/Modelo.
+  alertarCamposVazios?: boolean
 }) {
   const { showToast } = useToast()
   const [drafts, setDrafts] = useState<ItemDraft[]>([])
@@ -307,7 +341,12 @@ export default function BiddingItemsEditor({
       })()
     : null
 
-  const renderLinhaDesktop = (d: ItemDraft) => (
+  const renderLinhaDesktop = (d: ItemDraft) => {
+    const salvo = d.id ? savedById?.get(d.id) : undefined
+    const marcaVazia = alertarCamposVazios && !d.marca?.trim()
+    const modeloVazio = alertarCamposVazios && !d.referencia?.trim()
+    const ofertadoAlterado = !!salvo && salvo.valorUnitarioOfertado !== (d.valorUnitarioOfertado ?? null)
+    return (
     <tr key={d._key} className="border-t border-base-800">
       <td className="px-2 py-1.5">
         <Input value={d.numeroItem ?? ''} onChange={(e) => updateRow(d._key, { numeroItem: e.target.value })} className="!py-1 !px-2 text-[12px]" />
@@ -327,10 +366,10 @@ export default function BiddingItemsEditor({
         <CampoQuantidade value={d.quantidade} onChange={(v) => updateRow(d._key, { quantidade: v })} />
       </td>
       <td className="px-2 py-1.5">
-        <CampoTextoQuebraLinha value={d.marca ?? ''} onChange={(v) => updateRow(d._key, { marca: v })} placeholder="—" />
+        <CampoTextoQuebraLinha value={d.marca ?? ''} onChange={(v) => updateRow(d._key, { marca: v })} placeholder="—" status={marcaVazia ? 'missing' : undefined} />
       </td>
       <td className="px-2 py-1.5">
-        <CampoTextoQuebraLinha value={d.referencia ?? ''} onChange={(v) => updateRow(d._key, { referencia: v })} placeholder="—" />
+        <CampoTextoQuebraLinha value={d.referencia ?? ''} onChange={(v) => updateRow(d._key, { referencia: v })} placeholder="—" status={modeloVazio ? 'missing' : undefined} />
       </td>
       <td className="px-2 py-1.5">
         {/* A trava só vale pra item que já existia (veio da análise do
@@ -350,7 +389,7 @@ export default function BiddingItemsEditor({
         {/* CORREÇÃO DE BUG preservada: `v ?? undefined` só cai em undefined
             quando o campo está de fato vazio — 0 explícito (R$0,00) nunca é
             tratado como "não preenchido" (ver CampoValorMonetario). */}
-        <CampoValorMonetario value={d.valorUnitarioOfertado} onChange={(v) => updateRow(d._key, { valorUnitarioOfertado: v })} />
+        <CampoValorMonetario value={d.valorUnitarioOfertado} onChange={(v) => updateRow(d._key, { valorUnitarioOfertado: v })} status={ofertadoAlterado ? 'changed' : undefined} />
       </td>
       <td className="px-2 py-1.5 text-right font-mono text-[12px] text-base-300">
         {formatBRL((d.quantidade ?? 0) * (d.valorUnitarioOfertado ?? d.valorUnitarioLicitado ?? 0))}
@@ -373,7 +412,8 @@ export default function BiddingItemsEditor({
         </button>
       </td>
     </tr>
-  )
+    )
+  }
 
   const renderSubtotalDesktop = (lote: string, subtotalLicitado: number, subtotalOfertado: number) => (
     <tr key={`subtotal-${lote}`} className="bg-accent-500/10 border-t border-accent-400/30">
@@ -385,7 +425,12 @@ export default function BiddingItemsEditor({
     </tr>
   )
 
-  const renderCardMobile = (d: ItemDraft) => (
+  const renderCardMobile = (d: ItemDraft) => {
+    const salvo = d.id ? savedById?.get(d.id) : undefined
+    const marcaVazia = alertarCamposVazios && !d.marca?.trim()
+    const modeloVazio = alertarCamposVazios && !d.referencia?.trim()
+    const ofertadoAlterado = !!salvo && salvo.valorUnitarioOfertado !== (d.valorUnitarioOfertado ?? null)
+    return (
     <div key={d._key} className="border border-base-700/50 rounded-lg p-3 bg-base-900/40 flex flex-col gap-2.5">
       <div className="flex items-center gap-2">
         <div className="w-14 shrink-0">
@@ -418,11 +463,11 @@ export default function BiddingItemsEditor({
         </div>
         <div>
           <p className="text-[9px] font-bold uppercase text-base-500 mb-1">Marca</p>
-          <CampoTextoQuebraLinha value={d.marca ?? ''} onChange={(v) => updateRow(d._key, { marca: v })} placeholder="—" className="!text-[13px]" />
+          <CampoTextoQuebraLinha value={d.marca ?? ''} onChange={(v) => updateRow(d._key, { marca: v })} placeholder="—" className="!text-[13px]" status={marcaVazia ? 'missing' : undefined} />
         </div>
         <div>
           <p className="text-[9px] font-bold uppercase text-base-500 mb-1">Modelo</p>
-          <CampoTextoQuebraLinha value={d.referencia ?? ''} onChange={(v) => updateRow(d._key, { referencia: v })} placeholder="—" className="!text-[13px]" />
+          <CampoTextoQuebraLinha value={d.referencia ?? ''} onChange={(v) => updateRow(d._key, { referencia: v })} placeholder="—" className="!text-[13px]" status={modeloVazio ? 'missing' : undefined} />
         </div>
         <div>
           <p className="text-[9px] font-bold uppercase text-base-500 mb-1 flex items-center gap-1">Vl. Unit. Licitado {travarValorLicitado && d.id && <Lock className="w-2.5 h-2.5" />}</p>
@@ -434,7 +479,7 @@ export default function BiddingItemsEditor({
         </div>
         <div>
           <p className="text-[9px] font-bold uppercase text-base-500 mb-1">Vl. Unit. Ofertado</p>
-          <CampoValorMonetario value={d.valorUnitarioOfertado} onChange={(v) => updateRow(d._key, { valorUnitarioOfertado: v })} />
+          <CampoValorMonetario value={d.valorUnitarioOfertado} onChange={(v) => updateRow(d._key, { valorUnitarioOfertado: v })} status={ofertadoAlterado ? 'changed' : undefined} />
         </div>
         <div>
           <p className="text-[9px] font-bold uppercase text-base-500 mb-1">Vl. Total</p>
@@ -456,7 +501,8 @@ export default function BiddingItemsEditor({
         Ganhamos este item
       </label>
     </div>
-  )
+    )
+  }
 
   const renderSubtotalMobile = (lote: string, subtotalLicitado: number, subtotalOfertado: number) => (
     <div key={`subtotal-${lote}`} className="border border-accent-500/25 rounded-lg p-2.5 bg-accent-500/10 flex items-center justify-between text-[11px]">
