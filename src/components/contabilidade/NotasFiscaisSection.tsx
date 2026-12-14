@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Plus, FileWarning, Link2, Trash2, Search, Check, X } from 'lucide-react'
+import { Plus, FileWarning, Link2, Trash2, Search, Check, X, Pencil, ChevronRight } from 'lucide-react'
 import { Card, EmptyState, StatusBadge } from '../ui/Primitives'
 import { Field, Input, Select, Button } from '../ui/FormControls'
 import CurrencyInput from '../ui/CurrencyInput'
@@ -16,11 +16,12 @@ import type { NotaFiscalEmitida, Transaction } from '../../types/domain'
 // da prefeitura). O relatório de divergência só é confiável se toda nota
 // emitida for registrada aqui.
 export default function NotasFiscaisSection() {
-  const { notasFiscais, addNotaFiscal, deleteNotaFiscal, vincularTransacao } = useNotasFiscais()
+  const { notasFiscais, addNotaFiscal, updateNotaFiscal, deleteNotaFiscal, vincularTransacao } = useNotasFiscais()
   const { transactions } = useTransactions()
   const { clients } = useClients()
 
   const [formAberto, setFormAberto] = useState(false)
+  const [editando, setEditando] = useState<NotaFiscalEmitida | null>(null)
   const [numero, setNumero] = useState('')
   const [clientId, setClientId] = useState('')
   const [dataEmissao, setDataEmissao] = useState(todayLocalISO())
@@ -30,6 +31,9 @@ export default function NotasFiscaisSection() {
   const [busca, setBusca] = useState('')
   const [soSemVinculo, setSoSemVinculo] = useState(false)
   const [vinculando, setVinculando] = useState<NotaFiscalEmitida | null>(null)
+  const [anosAbertos, setAnosAbertos] = useState<Set<string>>(new Set())
+  const [mesesAbertos, setMesesAbertos] = useState<Set<string>>(new Set())
+  const [inicializado, setInicializado] = useState(false)
 
   const clientName = (id: string | null) => clients.find((c) => c.id === id)?.name ?? '—'
 
@@ -62,19 +66,99 @@ export default function NotasFiscaisSection() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notasFiscais, soSemVinculo, busca, clients])
 
+  // Agrupado em dois níveis (ano -> mês de emissão) — com um ano inteiro de
+  // notas a lista crua fica enorme, e o próximo ano só vai piorar isso.
+  const notasAgrupadas = useMemo(() => {
+    const porAno = new Map<string, Map<string, NotaFiscalEmitida[]>>()
+    for (const n of notasFiltradas) {
+      const ano = n.dataEmissao.slice(0, 4)
+      const mes = n.dataEmissao.slice(0, 7)
+      if (!porAno.has(ano)) porAno.set(ano, new Map())
+      const porMes = porAno.get(ano)!
+      if (!porMes.has(mes)) porMes.set(mes, [])
+      porMes.get(mes)!.push(n)
+    }
+    return porAno
+  }, [notasFiltradas])
+  const anosOrdenados = useMemo(() => Array.from(notasAgrupadas.keys()).sort((a, b) => b.localeCompare(a)), [notasAgrupadas])
+
+  // Abertura inicial, uma única vez quando as notas carregam: o ano corrente
+  // (ou o mais recente com dados, se ainda não há nota nenhuma neste ano) e,
+  // dentro dele, só o mês mais recente — o resto nasce fechado, só com o
+  // resumo, pra não assustar com um ano inteiro de notas na tela. Ajustado
+  // direto no corpo do componente (não num useEffect) — é o padrão do
+  // próprio React pra "inicializar estado derivado assim que o dado externo
+  // chega", sem o re-render extra que um efeito causaria. O guard usa state
+  // (não ref) porque acessar `.current` durante o render não é permitido.
+  if (!inicializado && notasFiscais.length > 0) {
+    setInicializado(true)
+    const anoAtual = todayLocalISO().slice(0, 4)
+    const anosComDados = Array.from(new Set(notasFiscais.map((n) => n.dataEmissao.slice(0, 4)))).sort((a, b) => b.localeCompare(a))
+    const anoParaAbrir = anosComDados.includes(anoAtual) ? anoAtual : anosComDados[0]
+    if (anoParaAbrir) {
+      setAnosAbertos(new Set([anoParaAbrir]))
+      const mesesDoAno = Array.from(new Set(notasFiscais.filter((n) => n.dataEmissao.startsWith(anoParaAbrir)).map((n) => n.dataEmissao.slice(0, 7)))).sort((a, b) => b.localeCompare(a))
+      if (mesesDoAno[0]) setMesesAbertos(new Set([mesesDoAno[0]]))
+    }
+  }
+
+  // Com busca ou "só sem vínculo" ativo, todo ano/mês que tem resultado
+  // mostra aberto — sem mexer no estado de abertura "manual", que volta a
+  // valer assim que o filtro é limpo.
+  const filtroAtivo = busca.trim() !== '' || soSemVinculo
+  const anoAberto = (ano: string) => filtroAtivo || anosAbertos.has(ano)
+  const mesAberto = (mes: string) => filtroAtivo || mesesAbertos.has(mes)
+  const toggleAno = (ano: string) => setAnosAbertos((atual) => {
+    const proximo = new Set(atual)
+    if (proximo.has(ano)) proximo.delete(ano); else proximo.add(ano)
+    return proximo
+  })
+  const toggleMes = (mes: string) => setMesesAbertos((atual) => {
+    const proximo = new Set(atual)
+    if (proximo.has(mes)) proximo.delete(mes); else proximo.add(mes)
+    return proximo
+  })
+
+  const fecharForm = () => {
+    setFormAberto(false)
+    setEditando(null)
+    setNumero('')
+    setClientId('')
+    setDataEmissao(todayLocalISO())
+    setValor(0)
+    setDescricao('')
+  }
+
+  const abrirNovo = () => {
+    fecharForm()
+    setFormAberto(true)
+  }
+
+  const abrirEdicao = (n: NotaFiscalEmitida) => {
+    setEditando(n)
+    setNumero(n.numero ?? '')
+    setClientId(n.clientId ?? '')
+    setDataEmissao(n.dataEmissao)
+    setValor(n.valor)
+    setDescricao(n.descricao ?? '')
+    setFormAberto(true)
+  }
+
   const salvar = () => {
     if (!valor || valor <= 0) return
-    addNotaFiscal.mutate(
-      { numero: numero.trim() || null, clientId: clientId || null, dataEmissao, competencia: dataEmissao.slice(0, 7), valor, descricao: descricao.trim() || null },
-      { onSuccess: () => { setFormAberto(false); setNumero(''); setClientId(''); setValor(0); setDescricao('') } }
-    )
+    const payload = { numero: numero.trim() || null, clientId: clientId || null, dataEmissao, competencia: dataEmissao.slice(0, 7), valor, descricao: descricao.trim() || null }
+    if (editando) {
+      updateNotaFiscal.mutate({ ...editando, ...payload }, { onSuccess: fecharForm })
+    } else {
+      addNotaFiscal.mutate(payload, { onSuccess: fecharForm })
+    }
   }
 
   return (
     <Card className="p-5">
       <div className="flex items-center justify-between mb-1">
         <h3 className="text-sm font-bold text-base-100">Notas Fiscais Emitidas</h3>
-        <button onClick={() => setFormAberto((v) => !v)} className="flex items-center gap-1 text-[11.5px] font-semibold text-accent-400 hover:text-accent-300">
+        <button onClick={() => (formAberto ? fecharForm() : abrirNovo())} className="flex items-center gap-1 text-[11.5px] font-semibold text-accent-400 hover:text-accent-300">
           <Plus className="w-3.5 h-3.5" /> Registrar nota fiscal
         </button>
       </div>
@@ -83,21 +167,27 @@ export default function NotasFiscaisSection() {
       </p>
 
       {formAberto && (
-        <div className="mb-4 pb-4 border-b border-base-800 grid grid-cols-1 md:grid-cols-2 gap-3">
-          <Field label="Número da Nota (opcional)"><Input value={numero} onChange={(e) => setNumero(e.target.value)} placeholder="Ex: 2026/00123" /></Field>
-          <Field label="Cliente">
-            <Select value={clientId} onChange={(e) => setClientId(e.target.value)}>
-              <option value="">Sem cliente vinculado</option>
-              {clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </Select>
-          </Field>
-          <Field label="Data de Emissão"><Input type="date" value={dataEmissao} onChange={(e) => setDataEmissao(e.target.value)} /></Field>
-          <Field label="Valor (R$)"><CurrencyInput value={valor} onChange={(v) => setValor(v ?? 0)} /></Field>
-          <div className="md:col-span-2">
-            <Field label="Descrição (opcional)"><Input value={descricao} onChange={(e) => setDescricao(e.target.value)} /></Field>
-          </div>
-          <div className="md:col-span-2 flex justify-end">
-            <Button onClick={salvar} disabled={!valor || addNotaFiscal.isPending}>{addNotaFiscal.isPending ? 'Salvando...' : 'Salvar'}</Button>
+        <div className="mb-4 pb-4 border-b border-base-800">
+          {editando && <p className="text-[11.5px] font-bold text-accent-400 mb-2">Editando nota fiscal</p>}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <Field label="Número da Nota (opcional)"><Input value={numero} onChange={(e) => setNumero(e.target.value)} placeholder="Ex: 2026/00123" /></Field>
+            <Field label="Cliente">
+              <Select value={clientId} onChange={(e) => setClientId(e.target.value)}>
+                <option value="">Sem cliente vinculado</option>
+                {clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </Select>
+            </Field>
+            <Field label="Data de Emissão"><Input type="date" value={dataEmissao} onChange={(e) => setDataEmissao(e.target.value)} /></Field>
+            <Field label="Valor (R$)"><CurrencyInput value={valor} onChange={(v) => setValor(v ?? 0)} /></Field>
+            <div className="md:col-span-2">
+              <Field label="Descrição (opcional)"><Input value={descricao} onChange={(e) => setDescricao(e.target.value)} /></Field>
+            </div>
+            <div className="md:col-span-2 flex justify-end gap-2">
+              <Button variant="secondary" onClick={fecharForm}>Cancelar</Button>
+              <Button onClick={salvar} disabled={!valor || addNotaFiscal.isPending || updateNotaFiscal.isPending}>
+                {addNotaFiscal.isPending || updateNotaFiscal.isPending ? 'Salvando...' : 'Salvar'}
+              </Button>
+            </div>
           </div>
         </div>
       )}
@@ -127,34 +217,103 @@ export default function NotasFiscaisSection() {
           {notasFiltradas.length === 0 ? (
             <p className="text-[12px] text-base-500 text-center py-8">Nenhuma nota encontrada.</p>
           ) : (
-            <div className="flex flex-col gap-1.5 mb-4">
-              {notasFiltradas.map((n) => {
-                const tx = n.transactionId ? transactions.find((t) => t.id === n.transactionId) : undefined
+            <div className="flex flex-col gap-2 mb-4">
+              {anosOrdenados.map((ano) => {
+                const mesesDoAno = notasAgrupadas.get(ano)!
+                const itensDoAno = Array.from(mesesDoAno.values()).flat()
+                const totalAno = itensDoAno.reduce((s, n) => s + n.valor, 0)
+                const pendentesAno = itensDoAno.filter((n) => !n.transactionId).length
+                const aberto = anoAberto(ano)
+                const mesesOrdenados = Array.from(mesesDoAno.keys()).sort((a, b) => b.localeCompare(a))
                 return (
-                  <div key={n.id} className="flex items-center gap-3 bg-base-850/60 rounded-lg px-3 py-2 flex-wrap sm:flex-nowrap">
-                    <div className="flex-1 min-w-0">
-                      <p className="text-[13px] text-base-200 truncate">{n.numero ?? <span className="italic text-base-500">sem número</span>} — {clientName(n.clientId)}</p>
-                      <p className="text-[10.5px] text-base-500">{new Date(n.dataEmissao + 'T12:00:00').toLocaleDateString('pt-BR')}</p>
-                    </div>
-                    <span className="font-mono text-[13px] font-bold text-base-200 shrink-0">{formatBRL(n.valor)}</span>
+                  <div key={ano} className="flex flex-col gap-1.5">
                     <button
-                      onClick={() => setVinculando(n)}
-                      className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition max-w-[230px] shrink-0 ${
-                        tx ? 'bg-positive-500/12 border-positive-500/30 text-positive-400' : 'bg-warning-500/12 border-warning-500/30 text-warning-400'
-                      }`}
+                      onClick={() => toggleAno(ano)}
+                      className="flex items-center gap-2 bg-base-925 border border-base-700 rounded-lg px-3.5 py-2.5 text-left hover:bg-base-900 transition"
                     >
-                      {tx ? <Check className="w-3.5 h-3.5 shrink-0" /> : <Link2 className="w-3.5 h-3.5 shrink-0" />}
-                      {tx ? (
-                        <span className="truncate text-left">
-                          {new Date(tx.dueDate + 'T12:00:00').toLocaleDateString('pt-BR')} · {clientName(tx.clientId)}
-                        </span>
-                      ) : (
-                        <span>Vincular recebimento</span>
-                      )}
+                      <ChevronRight className={`w-3.5 h-3.5 text-accent-400 shrink-0 transition-transform ${aberto ? 'rotate-90' : ''}`} />
+                      <span className="text-[13.5px] font-bold text-base-100">{ano}</span>
+                      <span className="text-[10.5px] text-base-500">{itensDoAno.length} nota{itensDoAno.length > 1 ? 's' : ''}</span>
+                      <span className="ml-auto flex items-center gap-2">
+                        {pendentesAno > 0 && (
+                          <span className="text-[9.5px] font-bold uppercase tracking-wide rounded-full px-2 py-0.5 bg-negative-500/12 border border-negative-500/30 text-negative-400">
+                            {pendentesAno} sem vínculo
+                          </span>
+                        )}
+                        <span className="font-mono text-[12.5px] font-bold text-base-200">{formatBRL(totalAno)}</span>
+                      </span>
                     </button>
-                    <button onClick={() => setDeleting(n)} className="p-1.5 text-base-400 hover:text-negative-400 hover:bg-base-800 rounded transition shrink-0">
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+
+                    {aberto && (
+                      <div className="flex flex-col gap-1.5 ml-3.5 pl-3 border-l-2 border-base-800">
+                        {mesesOrdenados.map((mes) => {
+                          const itens = mesesDoAno.get(mes)!
+                          const total = itens.reduce((s, n) => s + n.valor, 0)
+                          const pendentes = itens.filter((n) => !n.transactionId).length
+                          const mesEstaAberto = mesAberto(mes)
+                          return (
+                            <div key={mes} className="flex flex-col gap-1.5">
+                              <button
+                                onClick={() => toggleMes(mes)}
+                                className="flex items-center gap-2 bg-base-850 border border-base-800 rounded-lg px-3 py-2 text-left hover:bg-base-800 transition"
+                              >
+                                <ChevronRight className={`w-3 h-3 text-base-500 shrink-0 transition-transform ${mesEstaAberto ? 'rotate-90' : ''}`} />
+                                <span className="text-[12.5px] font-bold text-base-100 capitalize">
+                                  {new Date(mes + '-01T12:00:00').toLocaleDateString('pt-BR', { month: 'long' })}
+                                </span>
+                                <span className="text-[10.5px] text-base-500">{itens.length} nota{itens.length > 1 ? 's' : ''}</span>
+                                <span className="ml-auto flex items-center gap-2">
+                                  {pendentes > 0 && (
+                                    <span className="text-[9.5px] font-bold uppercase tracking-wide rounded-full px-1.5 py-0.5 bg-warning-500/12 border border-warning-500/30 text-warning-400">
+                                      {pendentes} sem vínculo
+                                    </span>
+                                  )}
+                                  <span className="font-mono text-[12px] font-bold text-base-300">{formatBRL(total)}</span>
+                                </span>
+                              </button>
+
+                              {mesEstaAberto && (
+                                <div className="flex flex-col gap-1.5">
+                                  {itens.map((n) => {
+                                    const tx = n.transactionId ? transactions.find((t) => t.id === n.transactionId) : undefined
+                                    return (
+                                      <div key={n.id} className="flex items-center gap-3 bg-base-850/60 rounded-lg px-3 py-2 flex-wrap sm:flex-nowrap">
+                                        <div className="flex-1 min-w-0">
+                                          <p className="text-[13px] text-base-200 truncate">{n.numero ?? <span className="italic text-base-500">sem número</span>} — {clientName(n.clientId)}</p>
+                                          <p className="text-[10.5px] text-base-500">{new Date(n.dataEmissao + 'T12:00:00').toLocaleDateString('pt-BR')}</p>
+                                        </div>
+                                        <span className="font-mono text-[13px] font-bold text-base-200 shrink-0">{formatBRL(n.valor)}</span>
+                                        <button
+                                          onClick={() => setVinculando(n)}
+                                          className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition max-w-[230px] shrink-0 ${
+                                            tx ? 'bg-positive-500/12 border-positive-500/30 text-positive-400' : 'bg-warning-500/12 border-warning-500/30 text-warning-400'
+                                          }`}
+                                        >
+                                          {tx ? <Check className="w-3.5 h-3.5 shrink-0" /> : <Link2 className="w-3.5 h-3.5 shrink-0" />}
+                                          {tx ? (
+                                            <span className="truncate text-left">
+                                              {new Date(tx.dueDate + 'T12:00:00').toLocaleDateString('pt-BR')} · {clientName(tx.clientId)}
+                                            </span>
+                                          ) : (
+                                            <span>Vincular recebimento</span>
+                                          )}
+                                        </button>
+                                        <button onClick={() => abrirEdicao(n)} className="p-1.5 text-base-400 hover:text-accent-400 hover:bg-base-800 rounded transition shrink-0">
+                                          <Pencil className="w-3.5 h-3.5" />
+                                        </button>
+                                        <button onClick={() => setDeleting(n)} className="p-1.5 text-base-400 hover:text-negative-400 hover:bg-base-800 rounded transition shrink-0">
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    )
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
                   </div>
                 )
               })}
