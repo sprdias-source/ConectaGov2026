@@ -194,7 +194,12 @@ export function useSimplesNacional() {
   const calcularRbt12 = (competenciaRef: string): number => {
     const [ano, mes] = competenciaRef.split('-').map(Number)
     const fim = new Date(ano, mes - 1, 1)
-    const inicioJanela = new Date(ano, mes - 12, 1)
+    // `mes` é 1-indexado (jan=1) mas o construtor de Date é 0-indexado
+    // (jan=0) — por isso o ajuste pros 12 meses anteriores é `mes - 13`,
+    // não `mes - 12`: com `mes - 12` a janela pegava só 11 meses (faltava
+    // o mês mais antigo), subestimando o RBT12 sistematicamente em ~1 mês
+    // de receita — risco real de indicar faixa/alíquota abaixo da devida.
+    const inicioJanela = new Date(ano, mes - 13, 1)
 
     const inicioAtividadeStr = historico[0]?.vigenciaInicio
     const inicioAtividadeMes = inicioAtividadeStr
