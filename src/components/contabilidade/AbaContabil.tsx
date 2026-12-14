@@ -10,8 +10,8 @@ import { useFinancialAccounts } from '../../hooks/useFinancialAccounts'
 import { useAccountBalances } from '../../hooks/useAccountBalances'
 import { useEmpresaPerfil } from '../../hooks/useEmpresaPerfil'
 import { useSimplesNacional } from '../../hooks/useSimplesNacional'
-import { todayLocalISO } from '../../lib/dateUtils'
-import type { GrupoContabil } from '../../types/domain'
+import { todayLocalISO, dateToLocalISO } from '../../lib/dateUtils'
+import type { GrupoContabil, Transaction } from '../../types/domain'
 
 type LinhaCategoria = { nome: string; valor: number }
 type GrupoDre = { grupo: GrupoContabil; total: number; categorias: LinhaCategoria[] }
@@ -64,14 +64,14 @@ export default function AbaContabil() {
     return Array.from(years).sort((a, b) => b - a)
   }, [transactions, currentYear])
 
-  // Monta o DRE de um ano agrupado pelos grupos contábeis da Fase 5 — só os
-  // grupos com entraDre=true entram na conta (Distribuição de Lucros e
-  // Retirada de Sócio, por exemplo, ficam de fora: são movimentação de
-  // patrimônio líquido, não resultado do exercício). Regime de caixa
-  // (data de pagamento), mesmo critério que a página já usava antes —
-  // profissionalizar o visual não muda a base de apuração.
-  const montarDreAno = (ano: number) => {
-    const pagas = transactions.filter((t) => t.status === 'Pago' && t.paymentDate?.startsWith(String(ano)) && !internalIds.has(t.accountId ?? ''))
+  // Monta o DRE de um conjunto de lançamentos JÁ PAGOS e filtrados (um ano,
+  // um mês, ou qualquer período) agrupado pelos grupos contábeis da Fase 5
+  // — só os grupos com entraDre=true entram na conta (Distribuição de
+  // Lucros e Retirada de Sócio, por exemplo, ficam de fora: são
+  // movimentação de patrimônio líquido, não resultado do exercício).
+  // Extraído de `montarDreAno` pra servir também o Balancete Mensal (um
+  // DRE por mês) sem duplicar a lógica de agrupamento.
+  const montarDrePeriodo = (pagas: Transaction[]) => {
     const grupoIdPorCategoria = new Map(allCategories.map((c) => [`${c.type}::${c.name}`, c.grupoId]))
     // Mesmo fallback "Outras Despesas"/"Outras Receitas" que
     // useGruposContabeis.ts já aplica em segundo plano pra categoria nova
@@ -130,6 +130,46 @@ export default function AbaContabil() {
     }
   }
 
+  const montarDreAno = (ano: number) =>
+    montarDrePeriodo(transactions.filter((t) => t.status === 'Pago' && t.paymentDate?.startsWith(String(ano)) && !internalIds.has(t.accountId ?? '')))
+
+  const pagasDoMes = (mesRef: string) =>
+    transactions.filter((t) => t.status === 'Pago' && t.paymentDate?.slice(0, 7) === mesRef && !internalIds.has(t.accountId ?? ''))
+
+  // Saldo de caixa e bancos "como se fosse hoje" em qualquer data passada —
+  // réplica em função pura da fórmula de `useAccountBalances` (que não pode
+  // ser chamada dentro de um loop, por causa das regras de hooks do React).
+  // Só é reconstruível porque depende só de `paymentDate`, um fato
+  // histórico fixo — diferente de Contas a Receber/Pagar em aberto, cujo
+  // status atual não tem histórico (ver nota no Balancete Mensal abaixo).
+  const patrimonioAte = (dataLimiteISO: string): number => {
+    const toCents = (v: number) => Math.round(v * 100)
+    let standardCents = 0
+    let creditCents = 0
+    for (const acc of accounts) {
+      const pagasConta = transactions.filter((t) => t.accountId === acc.id && t.status === 'Pago' && t.paymentDate && t.paymentDate <= dataLimiteISO)
+      if (acc.type === 'CARTAO_CREDITO') {
+        const fatura = pagasConta.filter((t) => t.type === 'Pagar').reduce((s, t) => s + t.value, 0)
+        creditCents += toCents(acc.startingBalance ?? 0) + toCents(fatura)
+      } else {
+        const receber = pagasConta.filter((t) => t.type === 'Receber').reduce((s, t) => s + t.value, 0)
+        const pagar = pagasConta.filter((t) => t.type === 'Pagar').reduce((s, t) => s + t.value, 0)
+        standardCents += toCents(acc.startingBalance ?? 0) + toCents(receber) - toCents(pagar)
+      }
+    }
+    return (standardCents - creditCents) / 100
+  }
+
+  // Soma de Distribuição de Lucros / Retirada de Sócio num período — grupo
+  // com entraDre=false, por isso fica de fora da DRE mas entra no DFC
+  // (Atividades de Financiamento) e no DMPL (redução de Lucros Acumulados).
+  const distribuicoesNoPeriodo = (pagas: Transaction[]): number => {
+    const grupoDistribuicao = grupos.find((g) => g.type === 'Pagar' && g.nome === 'Distribuição de Lucros e Retiradas')
+    if (!grupoDistribuicao) return 0
+    const grupoIdPorCategoria = new Map(allCategories.map((c) => [`${c.type}::${c.name}`, c.grupoId]))
+    return pagas.filter((t) => t.type === 'Pagar' && grupoIdPorCategoria.get(`${t.type}::${t.category}`) === grupoDistribuicao.id).reduce((s, t) => s + t.value, 0)
+  }
+
   const dre = useMemo(
     () => montarDreAno(dreYear),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -155,6 +195,84 @@ export default function AbaContabil() {
   const passivoTotal = contasAPagar + impostosARecolher
   const capitalSocial = perfil?.capitalSocial ?? 0
   const lucrosAcumulados = ativoTotal - passivoTotal - capitalSocial
+
+  // --- Balancete Mensal, DFC e DMPL ------------------------------------------
+  const [abaDemonstracao, setAbaDemonstracao] = useState<'balancete' | 'dfc' | 'dmpl'>('balancete')
+
+  // Balancete Mensal: um DRE por mês do ano selecionado, mais o saldo de
+  // caixa e bancos no fim de cada mês. Contas a Receber/Pagar em aberto
+  // FICAM DE FORA aqui de propósito — o campo `status` da transação não tem
+  // histórico, então "em aberto em 31/mar" não é reconstruível; só "hoje"
+  // (no card de Balanço Patrimonial acima) é um dado real.
+  const balanceteMensal = useMemo(() => {
+    const meses: Array<ReturnType<typeof montarDrePeriodo> & { mes: string; caixaFimMes: number }> = []
+    for (let m = 0; m < 12; m++) {
+      const mesRef = `${dreYear}-${String(m + 1).padStart(2, '0')}`
+      const fimMes = new Date(dreYear, m + 1, 0)
+      const fimMesISO = dateToLocalISO(fimMes)
+      if (fimMesISO > todayLocalISO()) break
+      meses.push({ mes: mesRef, ...montarDrePeriodo(pagasDoMes(mesRef)), caixaFimMes: patrimonioAte(fimMesISO) })
+    }
+    return meses
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transactions, allCategories, grupos, accounts, dreYear, internalIds])
+
+  // DFC (método direto): Atividades Operacionais reaproveita os mesmos
+  // totais da DRE do ano (recebimentos/pagamentos de clientes e
+  // fornecedores, juros/multa); Atividades de Financiamento é a
+  // distribuição de lucros/retirada de sócio (fora da DRE, mas é saída de
+  // caixa real). Saldo inicial/final vêm de `patrimonioAte` — uma conferência
+  // independente: deve bater com `dre.resultado - distribuicoesAno` se todo
+  // lançamento estiver corretamente categorizado num grupo.
+  const dfc = useMemo(() => {
+    const distribuicoesAno = distribuicoesNoPeriodo(transactions.filter((t) => t.status === 'Pago' && t.paymentDate?.startsWith(String(dreYear)) && !internalIds.has(t.accountId ?? '')))
+    const atividadesFinanciamento = -distribuicoesAno
+    const saldoInicial = patrimonioAte(dateToLocalISO(new Date(dreYear - 1, 11, 31)))
+    const saldoFinalData = dreYear === currentYear ? todayLocalISO() : dateToLocalISO(new Date(dreYear, 11, 31))
+    const saldoFinal = patrimonioAte(saldoFinalData)
+    return {
+      recebimentosClientes: dre.receitaTotal,
+      jurosMultaRecebidos: dre.receitasFinanceiras,
+      pagamentosFornecedores: dre.despesaTotal,
+      jurosMultaPagos: dre.despesasFinanceiras,
+      atividadesOperacionais: dre.resultado,
+      distribuicoesAno,
+      atividadesFinanciamento,
+      variacaoCaixa: dre.resultado + atividadesFinanciamento,
+      saldoInicial,
+      saldoFinal,
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transactions, allCategories, grupos, accounts, dreYear, internalIds, dre, currentYear])
+
+  // DMPL: Capital Social é estático (sem histórico). Lucros Acumulados do
+  // ano CORRENTE é ancorado no mesmo número do Balanço acima (pra não
+  // mostrar dois "Lucros Acumulados" divergentes nas duas telas); o saldo
+  // em 1º de janeiro é obtido de trás pra frente a partir dali. Pra um ano
+  // PASSADO, não há como reconstruir o residual do Balanço pra uma data
+  // passada (Contas a Receber/Pagar em aberto não tem histórico), então
+  // usa-se um acumulado por regime de caixa puro — aproximado, não bate
+  // necessariamente com o residual do Balanço daquele momento.
+  const dmpl = useMemo(() => {
+    const isAnoCorrente = dreYear === currentYear
+    const saldoFinal = isAnoCorrente
+      ? lucrosAcumulados
+      : (() => {
+          const pagasAteFimAno = transactions.filter((t) => t.status === 'Pago' && t.paymentDate && t.paymentDate <= dateToLocalISO(new Date(dreYear, 11, 31)) && !internalIds.has(t.accountId ?? ''))
+          return montarDrePeriodo(pagasAteFimAno).resultado - distribuicoesNoPeriodo(pagasAteFimAno)
+        })()
+    const distribuicoesAno = distribuicoesNoPeriodo(transactions.filter((t) => t.status === 'Pago' && t.paymentDate?.startsWith(String(dreYear)) && !internalIds.has(t.accountId ?? '')))
+    const saldoInicial = saldoFinal - dre.resultado + distribuicoesAno
+    return {
+      capitalSocial,
+      saldoInicial,
+      resultadoExercicio: dre.resultado,
+      distribuicoesAno,
+      saldoFinal,
+      isAproximado: !isAnoCorrente,
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transactions, allCategories, grupos, accounts, dreYear, internalIds, dre, capitalSocial, lucrosAcumulados, currentYear])
 
   const salvarFormPerfil = () => {
     salvarPerfil.mutate(formPerfil, { onSuccess: () => setEditandoPerfil(false) })
@@ -402,6 +520,196 @@ export default function AbaContabil() {
           </p>
         )}
       </Card>
+
+      {/* --- Balancete Mensal / DFC / DMPL ----------------------------------- */}
+      <Card className="p-4 mt-4 mb-4 max-w-3xl mx-auto screen-only">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-1 bg-base-900 rounded-lg p-1">
+            {([
+              { key: 'balancete', label: 'Balancete Mensal' },
+              { key: 'dfc', label: 'Fluxo de Caixa (DFC)' },
+              { key: 'dmpl', label: 'Mutações do PL (DMPL)' },
+            ] as const).map((aba) => (
+              <button
+                key={aba.key}
+                onClick={() => setAbaDemonstracao(aba.key)}
+                className={`text-[11.5px] font-semibold px-3 py-1.5 rounded-md transition ${
+                  abaDemonstracao === aba.key ? 'bg-accent-500 text-base-950' : 'text-base-400 hover:text-base-200'
+                }`}
+              >
+                {aba.label}
+              </button>
+            ))}
+          </div>
+          <button
+            onClick={() => window.print()}
+            className="flex items-center gap-1.5 text-[11px] font-semibold text-base-950 bg-accent-500 hover:bg-accent-400 rounded-lg px-3 py-1.5 transition"
+          >
+            <Printer className="w-3.5 h-3.5" /> Imprimir / Exportar PDF
+          </button>
+        </div>
+      </Card>
+
+      {/* Só a aba ativa é montada no DOM — .print-only marca tudo que é
+          visível na impressão, então se as três ficassem sempre montadas
+          a impressão mostraria as três empilhadas, não só a selecionada. */}
+      {abaDemonstracao === 'balancete' && (
+        <div className="max-w-3xl mx-auto">
+          <div className="print-only font-serif bg-white text-[#1c1c1a] rounded-sm shadow-lg border-t-4 border-accent-500 px-10 py-12">
+            <div className="text-center mb-1">
+              <p className="text-lg font-bold tracking-wide">{perfil?.razaoSocial || 'Complete os dados da empresa acima'}</p>
+              <p className="text-[11.5px] text-slate-500 font-sans mt-0.5">
+                {perfil?.cnpj ? `CNPJ ${perfil.cnpj}` : ''}{perfil?.cnpj && perfil?.endereco ? ' · ' : ''}{perfil?.endereco ?? ''}
+              </p>
+            </div>
+            <div className="text-center my-6 py-3 border-t border-b border-slate-300">
+              <p className="text-[13px] font-bold uppercase tracking-[0.09em]">Balancete Mensal</p>
+              <p className="text-[11px] text-slate-500 font-sans mt-1">Exercício de {dreYear} · Regime de caixa · Valores expressos em Reais (R$)</p>
+            </div>
+            <table className="w-full text-[12px]">
+              <thead>
+                <tr className="border-b-2 border-[#1c1c1a]">
+                  <th className="text-left font-sans text-[9px] uppercase tracking-wider text-slate-500 font-bold pb-2">Mês</th>
+                  <th className="text-right font-sans text-[9px] uppercase tracking-wider text-slate-500 font-bold pb-2">Receita</th>
+                  <th className="text-right font-sans text-[9px] uppercase tracking-wider text-slate-500 font-bold pb-2">Despesa</th>
+                  <th className="text-right font-sans text-[9px] uppercase tracking-wider text-slate-500 font-bold pb-2">Resultado</th>
+                  <th className="text-right font-sans text-[9px] uppercase tracking-wider text-slate-500 font-bold pb-2">Caixa (fim do mês)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {balanceteMensal.map((m) => (
+                  <tr key={m.mes} className="border-b border-slate-200">
+                    <td className="py-1.5 text-slate-700">{new Date(`${m.mes}-01T12:00:00`).toLocaleDateString('pt-BR', { month: 'long', year: '2-digit' })}</td>
+                    <td className="py-1.5 text-right tabular-nums">{formatBRL(m.receitaTotal)}</td>
+                    <td className="py-1.5 text-right tabular-nums text-[#7a2d2d]">{fmtParen(m.despesaTotal, true)}</td>
+                    <td className="py-1.5 text-right tabular-nums font-bold">{formatBRL(m.resultado)}</td>
+                    <td className="py-1.5 text-right tabular-nums text-slate-600">{formatBRL(m.caixaFimMes)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-[#1c1c1a]">
+                  <td className="py-2 font-bold">Total do Exercício</td>
+                  <td className="py-2 text-right tabular-nums font-bold">{formatBRL(balanceteMensal.reduce((s, m) => s + m.receitaTotal, 0))}</td>
+                  <td className="py-2 text-right tabular-nums font-bold text-[#7a2d2d]">{fmtParen(balanceteMensal.reduce((s, m) => s + m.despesaTotal, 0), true)}</td>
+                  <td className="py-2 text-right tabular-nums font-bold text-accent-500">{formatBRL(balanceteMensal.reduce((s, m) => s + m.resultado, 0))}</td>
+                  <td></td>
+                </tr>
+              </tfoot>
+            </table>
+            <p className="text-[10px] text-slate-500 mt-8 pt-3 border-t border-slate-300 font-sans leading-relaxed">
+              Contas a Receber e a Pagar em aberto não são apresentadas por mês neste balancete — o sistema registra apenas a situação atual desses saldos, sem histórico por competência.
+              Demonstrativo gerado para fins gerenciais, com base nos lançamentos registrados no sistema.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {abaDemonstracao === 'dfc' && (
+        <div className="max-w-3xl mx-auto">
+          <div className="print-only font-serif bg-white text-[#1c1c1a] rounded-sm shadow-lg border-t-4 border-accent-500 px-10 py-12">
+            <div className="text-center mb-1">
+              <p className="text-lg font-bold tracking-wide">{perfil?.razaoSocial || 'Complete os dados da empresa acima'}</p>
+              <p className="text-[11.5px] text-slate-500 font-sans mt-0.5">
+                {perfil?.cnpj ? `CNPJ ${perfil.cnpj}` : ''}{perfil?.cnpj && perfil?.endereco ? ' · ' : ''}{perfil?.endereco ?? ''}
+              </p>
+            </div>
+            <div className="text-center my-6 py-3 border-t border-b border-slate-300">
+              <p className="text-[13px] font-bold uppercase tracking-[0.09em]">Demonstração de Fluxo de Caixa</p>
+              <p className="text-[11px] text-slate-500 font-sans mt-1">Método direto · Exercício findo em 31 de dezembro de {dreYear} · Valores expressos em Reais (R$)</p>
+            </div>
+            <table className="w-full text-[13px]">
+              <tbody>
+                <tr><td className="pt-2 font-bold uppercase text-[11.5px] tracking-wide" colSpan={2}>Atividades Operacionais</td></tr>
+                <tr><td className="py-1 pl-5 text-slate-600 text-[12.5px]">Recebimentos de Clientes</td><td className="py-1 text-right tabular-nums">{formatBRL(dfc.recebimentosClientes)}</td></tr>
+                <tr><td className="py-1 pl-5 text-slate-600 text-[12.5px]">Juros e Multas Recebidos</td><td className="py-1 text-right tabular-nums">{formatBRL(dfc.jurosMultaRecebidos)}</td></tr>
+                <tr><td className="py-1 pl-5 text-slate-600 text-[12.5px]">Pagamentos a Fornecedores e Despesas</td><td className="py-1 text-right tabular-nums text-[#7a2d2d]">{fmtParen(dfc.pagamentosFornecedores, true)}</td></tr>
+                <tr><td className="py-1 pl-5 text-slate-600 text-[12.5px]">Juros e Multas Pagos</td><td className="py-1 text-right tabular-nums text-[#7a2d2d]">{fmtParen(dfc.jurosMultaPagos, true)}</td></tr>
+                <tr className="border-t border-slate-300">
+                  <td className="py-2 font-bold text-[12.5px]">Caixa Líquido Gerado pelas Atividades Operacionais</td>
+                  <td className="py-2 text-right tabular-nums font-bold">{formatBRL(dfc.atividadesOperacionais)}</td>
+                </tr>
+
+                <tr><td className="pt-5 font-bold uppercase text-[11.5px] tracking-wide" colSpan={2}>Atividades de Financiamento</td></tr>
+                <tr><td className="py-1 pl-5 text-slate-600 text-[12.5px]">Distribuição de Lucros / Retirada de Sócio</td><td className="py-1 text-right tabular-nums text-[#7a2d2d]">{fmtParen(dfc.distribuicoesAno, true)}</td></tr>
+                <tr className="border-t border-slate-300">
+                  <td className="py-2 font-bold text-[12.5px]">Caixa Líquido Usado nas Atividades de Financiamento</td>
+                  <td className="py-2 text-right tabular-nums font-bold">{formatBRL(dfc.atividadesFinanciamento)}</td>
+                </tr>
+
+                <tr className="border-t-2 border-[#1c1c1a]">
+                  <td className="py-3 font-bold uppercase tracking-wide text-[13px]">Variação Líquida de Caixa no Período</td>
+                  <td className="py-3 text-right tabular-nums font-bold text-[14px] text-accent-500">{formatBRL(dfc.variacaoCaixa)}</td>
+                </tr>
+                <tr><td className="pt-5 pl-0 text-slate-600 text-[12.5px]">Saldo de Caixa e Bancos no Início do Período</td><td className="pt-5 text-right tabular-nums">{formatBRL(dfc.saldoInicial)}</td></tr>
+                <tr><td className="py-1 text-slate-600 text-[12.5px]">Saldo de Caixa e Bancos no Fim do Período</td><td className="py-1 text-right tabular-nums font-bold">{formatBRL(dfc.saldoFinal)}</td></tr>
+              </tbody>
+            </table>
+            <p className="text-[10px] text-slate-500 mt-8 pt-3 border-t border-slate-300 font-sans leading-relaxed">
+              Demonstrativo gerado para fins gerenciais, com base nos lançamentos registrados no sistema. O saldo de caixa inicial e final é apurado de forma independente, a partir do histórico de pagamentos das contas bancárias.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {abaDemonstracao === 'dmpl' && (
+        <div className="max-w-3xl mx-auto">
+          <div className="print-only font-serif bg-white text-[#1c1c1a] rounded-sm shadow-lg border-t-4 border-accent-500 px-10 py-12">
+            <div className="text-center mb-1">
+              <p className="text-lg font-bold tracking-wide">{perfil?.razaoSocial || 'Complete os dados da empresa acima'}</p>
+              <p className="text-[11.5px] text-slate-500 font-sans mt-0.5">
+                {perfil?.cnpj ? `CNPJ ${perfil.cnpj}` : ''}{perfil?.cnpj && perfil?.endereco ? ' · ' : ''}{perfil?.endereco ?? ''}
+              </p>
+            </div>
+            <div className="text-center my-6 py-3 border-t border-b border-slate-300">
+              <p className="text-[13px] font-bold uppercase tracking-[0.09em]">Demonstração das Mutações do Patrimônio Líquido</p>
+              <p className="text-[11px] text-slate-500 font-sans mt-1">Exercício findo em 31 de dezembro de {dreYear} · Valores expressos em Reais (R$)</p>
+            </div>
+            <table className="w-full text-[13px]">
+              <thead>
+                <tr className="border-b-2 border-[#1c1c1a]">
+                  <th className="text-left font-sans text-[9.5px] uppercase tracking-wider text-slate-500 font-bold pb-2">Descrição</th>
+                  <th className="text-right font-sans text-[9.5px] uppercase tracking-wider text-slate-500 font-bold pb-2">Capital Social</th>
+                  <th className="text-right font-sans text-[9.5px] uppercase tracking-wider text-slate-500 font-bold pb-2">Lucros Acumulados</th>
+                  <th className="text-right font-sans text-[9.5px] uppercase tracking-wider text-slate-500 font-bold pb-2">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="py-1.5 text-slate-700">Saldo em 1º de janeiro de {dreYear}</td>
+                  <td className="py-1.5 text-right tabular-nums">{formatBRL(dmpl.capitalSocial)}</td>
+                  <td className="py-1.5 text-right tabular-nums">{formatBRL(dmpl.saldoInicial)}</td>
+                  <td className="py-1.5 text-right tabular-nums font-bold">{formatBRL(dmpl.capitalSocial + dmpl.saldoInicial)}</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 text-slate-700">Resultado do Exercício</td>
+                  <td className="py-1.5 text-right tabular-nums text-slate-400">—</td>
+                  <td className="py-1.5 text-right tabular-nums">{formatBRL(dmpl.resultadoExercicio)}</td>
+                  <td className="py-1.5 text-right tabular-nums font-bold">{formatBRL(dmpl.resultadoExercicio)}</td>
+                </tr>
+                <tr className="border-b border-slate-200">
+                  <td className="py-1.5 text-slate-700">Distribuição de Lucros / Retirada de Sócio</td>
+                  <td className="py-1.5 text-right tabular-nums text-slate-400">—</td>
+                  <td className="py-1.5 text-right tabular-nums text-[#7a2d2d]">{fmtParen(dmpl.distribuicoesAno, true)}</td>
+                  <td className="py-1.5 text-right tabular-nums font-bold text-[#7a2d2d]">{fmtParen(dmpl.distribuicoesAno, true)}</td>
+                </tr>
+                <tr className="border-t-2 border-[#1c1c1a]">
+                  <td className="py-3 font-bold uppercase tracking-wide text-[12px]">Saldo em 31 de dezembro de {dreYear}</td>
+                  <td className="py-3 text-right tabular-nums font-bold">{formatBRL(dmpl.capitalSocial)}</td>
+                  <td className="py-3 text-right tabular-nums font-bold text-accent-500">{formatBRL(dmpl.saldoFinal)}</td>
+                  <td className="py-3 text-right tabular-nums font-bold">{formatBRL(dmpl.capitalSocial + dmpl.saldoFinal)}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p className="text-[10px] text-slate-500 mt-8 pt-3 border-t border-slate-300 font-sans leading-relaxed">
+              {dmpl.isAproximado
+                ? 'Para exercícios anteriores ao corrente, os Lucros Acumulados são apurados por regime de caixa puro e podem não refletir exatamente o saldo de Contas a Receber/Pagar em aberto daquela data, que o sistema não mantém em histórico.'
+                : 'Saldo de Lucros Acumulados em 31 de dezembro consistente com o apresentado no Balanço Patrimonial.'}
+              {' '}Demonstrativo gerado para fins gerenciais, com base nos lançamentos registrados no sistema.
+            </p>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
