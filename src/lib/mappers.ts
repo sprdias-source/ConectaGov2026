@@ -723,7 +723,9 @@ export const toTipoServicoInsert = (t: Partial<TipoServico>, userId: string): Da
   is_active: t.isActive ?? true,
 })
 
-export const fromNotaFiscalRow = (r: Row<'notas_fiscais_emitidas'>): NotaFiscalEmitida => ({
+// transactionIds vem de fora (join client-side com notas_fiscais_vinculos,
+// ver useNotasFiscais.ts) — a linha da tabela em si não carrega mais isso.
+export const fromNotaFiscalRow = (r: Row<'notas_fiscais_emitidas'>, transactionIds: string[] = []): NotaFiscalEmitida => ({
   id: r.id,
   userId: r.user_id,
   numero: r.numero,
@@ -732,7 +734,7 @@ export const fromNotaFiscalRow = (r: Row<'notas_fiscais_emitidas'>): NotaFiscalE
   competencia: r.competencia,
   valor: toNumber(r.valor),
   descricao: r.descricao,
-  transactionId: r.transaction_id,
+  transactionIds,
   status: r.status as NotaFiscalEmitida['status'],
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -746,7 +748,6 @@ export const toNotaFiscalInsert = (n: Partial<NotaFiscalEmitida>, userId: string
   competencia: n.competencia ?? todayLocalISO().slice(0, 7),
   valor: n.valor ?? 0,
   descricao: n.descricao ?? null,
-  transaction_id: n.transactionId ?? null,
   status: n.status ?? 'confirmada',
 })
 
