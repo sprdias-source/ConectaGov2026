@@ -76,13 +76,16 @@ export default function AbaFiscal() {
   const descricaoDasAtual = descricaoDas(competencia)
   const dasJaGerado = transactions.find((t) => t.type === 'Pagar' && t.category === CATEGORIA_DAS_PAGAR && t.description === descricaoDasAtual)
 
-  const gerarContasAPagarDas = () => {
-    if (dasReal === null || dasReal <= 0) return
+  // Recebe o valor por parâmetro (em vez de sempre usar `dasReal`) porque
+  // agora há dois jeitos de gerar: direto do DAS Estimado (sem precisar
+  // digitar nada) ou, depois, do valor real informado pela contabilidade.
+  const gerarContasAPagarDas = (valor: number) => {
+    if (valor <= 0 || dasJaGerado) return
     addTransactions.mutate([{
       type: 'Pagar',
       category: CATEGORIA_DAS_PAGAR,
       description: descricaoDasAtual,
-      value: dasReal,
+      value: valor,
       dueDate: calcularVencimentoDas(competencia),
       status: 'Pendente',
     }])
@@ -218,11 +221,46 @@ export default function AbaFiscal() {
                   Sem nota fiscal registrada nesta competência — usando Contas a Receber. Se já emite nota pra este mês, registre em "Notas Fiscais Emitidas" pra este valor refletir a contabilidade real.
                 </p>
               )}
-              <div className="flex justify-between text-[12px] py-1">
+              <div className="flex justify-between items-center text-[12px] py-1">
                 <span className="text-base-400">DAS Estimado</span>
-                <span className="font-mono font-bold text-base-100">{formatBRL(conferencia.dasEstimado)}</span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono font-bold text-base-100">{formatBRL(conferencia.dasEstimado)}</span>
+                  {!dasJaGerado && (
+                    <Button
+                      variant="tonal"
+                      size="sm"
+                      onClick={() => gerarContasAPagarDas(conferencia.dasEstimado)}
+                      disabled={addTransactions.isPending}
+                      className="!px-2.5 !py-1 text-[10.5px]"
+                    >
+                      <FilePlus2 className="w-3 h-3" /> {addTransactions.isPending ? 'Gerando...' : 'Gerar'}
+                    </Button>
+                  )}
+                </div>
               </div>
-              <div className="flex justify-between items-center text-[12px] py-2 mt-1 border-t border-base-800">
+
+              {dasJaGerado && (
+                <div className="mt-1.5 bg-positive-500/10 border border-positive-500/25 rounded-lg p-2.5 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-positive-400 shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-[11.5px] font-bold text-base-200">Já gerado em Contas a Pagar</p>
+                    <p className="text-[10.5px] text-base-500">
+                      Vence {new Date(dasJaGerado.dueDate + 'T12:00:00').toLocaleDateString('pt-BR')} — {formatBRL(dasJaGerado.value)}
+                    </p>
+                  </div>
+                  <Link
+                    to={`/contas?mes=${new Date(dasJaGerado.dueDate + 'T12:00:00').getMonth()}&ano=${new Date(dasJaGerado.dueDate + 'T12:00:00').getFullYear()}&highlight=${dasJaGerado.id}`}
+                    className="text-[11px] font-bold text-accent-400 hover:text-accent-300 whitespace-nowrap"
+                  >
+                    Ver lançamento →
+                  </Link>
+                </div>
+              )}
+
+              <p className="text-[10.5px] text-base-500 mt-3 mb-1 leading-relaxed">
+                Opcional: quando a contabilidade informar o valor real do DAS, confira aqui e gere com esse valor em vez do estimado.
+              </p>
+              <div className="flex justify-between items-center text-[12px] py-2 border-t border-base-800">
                 <span className="text-base-400">Valor real emitido</span>
                 <div className="w-32"><CurrencyInput value={dasReal ?? 0} onChange={setDasReal} /></div>
               </div>
@@ -234,28 +272,10 @@ export default function AbaFiscal() {
                 </div>
               )}
 
-              {dasReal !== null && dasReal > 0 && (
-                dasJaGerado ? (
-                  <div className="mt-2 bg-positive-500/10 border border-positive-500/25 rounded-lg p-2.5 flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-positive-400 shrink-0" />
-                    <div className="flex-1 min-w-0">
-                      <p className="text-[11.5px] font-bold text-base-200">Já gerado em Contas a Pagar</p>
-                      <p className="text-[10.5px] text-base-500">
-                        Vence {new Date(dasJaGerado.dueDate + 'T12:00:00').toLocaleDateString('pt-BR')} — {formatBRL(dasJaGerado.value)}
-                      </p>
-                    </div>
-                    <Link
-                      to={`/contas?mes=${new Date(dasJaGerado.dueDate + 'T12:00:00').getMonth()}&ano=${new Date(dasJaGerado.dueDate + 'T12:00:00').getFullYear()}&highlight=${dasJaGerado.id}`}
-                      className="text-[11px] font-bold text-accent-400 hover:text-accent-300 whitespace-nowrap"
-                    >
-                      Ver lançamento →
-                    </Link>
-                  </div>
-                ) : (
-                  <Button onClick={gerarContasAPagarDas} disabled={addTransactions.isPending} className="w-full justify-center mt-2">
-                    <FilePlus2 className="w-3.5 h-3.5" /> {addTransactions.isPending ? 'Gerando...' : 'Gerar Contas a Pagar'}
-                  </Button>
-                )
+              {dasReal !== null && dasReal > 0 && !dasJaGerado && (
+                <Button onClick={() => gerarContasAPagarDas(dasReal)} disabled={addTransactions.isPending} className="w-full justify-center mt-2">
+                  <FilePlus2 className="w-3.5 h-3.5" /> {addTransactions.isPending ? 'Gerando...' : 'Gerar Contas a Pagar (valor real)'}
+                </Button>
               )}
             </Card>
           </div>
