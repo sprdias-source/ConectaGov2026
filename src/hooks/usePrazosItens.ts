@@ -1,22 +1,17 @@
 import { useMemo } from 'react'
-import { Link } from 'react-router-dom'
-import { AlarmClock, ChevronRight, FileSpreadsheet, Gavel, Globe, Landmark, ShieldAlert, Wallet, Send } from 'lucide-react'
-import { PageHeader, Card, EmptyState } from '../components/ui/Primitives'
-import { SkeletonList } from '../components/ui/Skeleton'
-import { useBiddings } from '../hooks/useBiddings'
-import { useClients } from '../hooks/useClients'
-import { useTransactions, diasDesdeLiquidacaoPrefeitura, isRepasseAtrasado } from '../hooks/useTransactions'
-import { useAllBiddingChecklistItems } from '../hooks/useBiddingChecklist'
-import { useAllClientDocuments, calcDocStatus, alertaDiasDoTipo, diasRestantes } from '../hooks/useClientDocuments'
-import { useAllClientPlatforms, calcPlatformStatus, diasParaVencer } from '../hooks/useClientPlatforms'
-import { usePlatforms } from '../hooks/usePlatforms'
-import { useOpportunities, calcOpportunityStatus, diasParaSessao } from '../hooks/useOpportunities'
-import { useEmpenhos, calcEmpenhoVencimentoStatus, diasParaVencerEmpenho, statusExibidoEmpenho } from '../hooks/useEmpenhos'
-import { formatBRL } from '../hooks/useAccountBalances'
+import { useBiddings } from './useBiddings'
+import { useClients } from './useClients'
+import { useTransactions, diasDesdeLiquidacaoPrefeitura, isRepasseAtrasado } from './useTransactions'
+import { useAllBiddingChecklistItems } from './useBiddingChecklist'
+import { useAllClientDocuments, calcDocStatus, alertaDiasDoTipo, diasRestantes } from './useClientDocuments'
+import { useAllClientPlatforms, calcPlatformStatus, diasParaVencer } from './useClientPlatforms'
+import { usePlatforms } from './usePlatforms'
+import { useOpportunities, calcOpportunityStatus, diasParaSessao } from './useOpportunities'
+import { useEmpenhos, calcEmpenhoVencimentoStatus, diasParaVencerEmpenho, statusExibidoEmpenho } from './useEmpenhos'
 import { CERT_CONFIG } from '../types/domain'
 import { todayLocalISO } from '../lib/dateUtils'
 
-type ItemPrazo = {
+export type ItemPrazo = {
   key: string
   tipo: 'Pregão' | 'Certidão' | 'Financeiro' | 'Plataforma' | 'Oportunidade' | 'Empenho' | 'Repasse'
   titulo: string
@@ -34,7 +29,12 @@ type ItemPrazo = {
 // de urgência usada nas certidões (15 dias), pra manter consistência.
 const JANELA_PREGOES_DIAS = 15
 
-export default function CentralPrazosPage() {
+// Monta a lista completa de prazos do sistema inteiro (pregões, certidões,
+// financeiro, plataformas, oportunidades, empenhos e repasses). Extraído de
+// CentralPrazosPage.tsx pra ser reaproveitado pelas duas telas em que a
+// Central de Prazos foi dividida (Documentação e Financeiro) sem duplicar a
+// lógica de apuração — cada tela só filtra por `tipo` depois.
+export function usePrazosItens() {
   const { biddings, isLoading: loadingBiddings } = useBiddings()
   const { clients } = useClients()
   const { transactions, isLoading: loadingTransactions } = useTransactions()
@@ -256,78 +256,13 @@ export default function CentralPrazosPage() {
 
   const isLoading = loadingBiddings || loadingTransactions || loadingDocuments || loadingChecklist || loadingPlatforms || loadingOpportunities || loadingEmpenhos
 
-  const iconFor = (tipo: ItemPrazo['tipo']) => {
-    if (tipo === 'Pregão') return Gavel
-    if (tipo === 'Certidão') return ShieldAlert
-    if (tipo === 'Plataforma') return Globe
-    if (tipo === 'Oportunidade') return Send
-    if (tipo === 'Empenho') return FileSpreadsheet
-    if (tipo === 'Repasse') return Landmark
-    return Wallet
-  }
-
-  const corFor = (dias: number) => {
-    if (dias < 0) return 'text-negative-400 bg-negative-500/10 border-negative-500/25'
-    if (dias <= 3) return 'text-warning-400 bg-warning-500/10 border-warning-500/25'
-    return 'text-base-300 bg-base-850/60 border-base-700/50'
-  }
-
-  const labelDias = (dias: number) => {
-    if (dias < 0) return `Vencido há ${Math.abs(dias)} dia(s)`
-    if (dias === 0) return 'Vence hoje'
-    if (dias === 1) return 'Vence amanhã'
-    return `Vence em ${dias} dias`
-  }
-
-  return (
-    <div className="pb-10">
-      <PageHeader
-        title="Central de Prazos"
-        subtitle="Tudo que tem data marcada num só lugar: pregões próximos, certidões e financeiro"
-        icon={AlarmClock}
-      />
-
-      <div className="px-6 mt-4">
-        {isLoading ? (
-          <SkeletonList itens={5} />
-        ) : itens.length === 0 ? (
-          <Card>
-            <EmptyState icon={AlarmClock} title="Nenhum prazo urgente" description="Nada vencendo nos próximos 15 dias, nem certidões críticas. Tudo em dia." />
-          </Card>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {itens.map((item) => {
-              const Icon = iconFor(item.tipo)
-              return (
-                <Link key={item.key} to={item.link} className="block">
-                  <Card className={`p-3.5 flex items-center gap-3 border transition hover:brightness-125 cursor-pointer ${corFor(item.dias)}`}>
-                    <div className="p-2 rounded-lg bg-base-900/60 shrink-0">
-                      <Icon className="w-4 h-4" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[9px] font-bold uppercase tracking-wider opacity-70">{item.tipo}</span>
-                      </div>
-                      <p className="text-[13px] font-semibold text-base-100 truncate">{item.titulo}</p>
-                      <p className="text-[11px] text-base-500 truncate">{item.subtitulo}</p>
-                    </div>
-                    <div className="text-right shrink-0 flex items-center gap-2">
-                      <div>
-                        <p className="text-[12px] font-bold">{labelDias(item.dias)}</p>
-                        <p className="text-[10px] text-base-500">
-                          {new Date(item.data + 'T12:00:00').toLocaleDateString('pt-BR')}
-                          {item.valor !== undefined && ` — ${formatBRL(item.valor)}`}
-                        </p>
-                      </div>
-                      <ChevronRight className="w-4 h-4 opacity-40" />
-                    </div>
-                  </Card>
-                </Link>
-              )
-            })}
-          </div>
-        )}
-      </div>
-    </div>
-  )
+  return { itens, isLoading }
 }
+
+// Tipos de prazo que viram "Central de Prazos — Documentação": processo e
+// compliance, sem valor em dinheiro associado ao vencimento.
+export const TIPOS_DOCUMENTACAO: ItemPrazo['tipo'][] = ['Pregão', 'Certidão', 'Plataforma', 'Oportunidade']
+
+// Tipos de prazo que viram "Central de Prazos — Financeiro": tudo que
+// envolve dinheiro a pagar, receber ou repassar.
+export const TIPOS_FINANCEIRO: ItemPrazo['tipo'][] = ['Financeiro', 'Empenho', 'Repasse']

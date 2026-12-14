@@ -48,7 +48,7 @@ export function addMonths(dateStr: string, months: number): string {
 
 // Janela de antecedência pra considerar um empenho "vencendo" — mesma régua
 // de 15 dias já usada em pregões, certidões e financeiro (JANELA_PREGOES_DIAS
-// em CentralPrazosPage.tsx), pra Central de Prazos falar uma língua só.
+// em usePrazosItens.ts), pra Central de Prazos falar uma língua só.
 // Fixa de propósito: diferente de plataformas (que têm dias_aviso_vencimento
 // por registro, porque cada assinatura tem regra própria), o vencimento de
 // empenho é sempre a mesma pergunta — "a prefeitura já deveria ter pago?".
