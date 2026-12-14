@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Plus, FileWarning, Link2, Trash2, Search, Check, X, Pencil, ChevronRight } from 'lucide-react'
+import { Plus, FileWarning, Link2, Trash2, Search, Check, Pencil, ChevronRight } from 'lucide-react'
 import { Card, EmptyState, StatusBadge } from '../ui/Primitives'
 import { Field, Input, Select, Button } from '../ui/FormControls'
 import CurrencyInput from '../ui/CurrencyInput'
@@ -16,7 +16,7 @@ import type { NotaFiscalEmitida, Transaction } from '../../types/domain'
 // da prefeitura). O relatório de divergência só é confiável se toda nota
 // emitida for registrada aqui.
 export default function NotasFiscaisSection() {
-  const { notasFiscais, addNotaFiscal, updateNotaFiscal, deleteNotaFiscal, vincularTransacao } = useNotasFiscais()
+  const { notasFiscais, addNotaFiscal, updateNotaFiscal, deleteNotaFiscal, vincularTransacoes } = useNotasFiscais()
   const { transactions } = useTransactions()
   const { clients } = useClients()
 
@@ -42,9 +42,9 @@ export default function NotasFiscaisSection() {
     [transactions]
   )
 
-  const notasSemVinculo = notasFiscais.filter((n) => !n.transactionId)
+  const notasSemVinculo = notasFiscais.filter((n) => n.transactionIds.length === 0)
   const recebimentosSemNota = useMemo(() => {
-    const vinculados = new Set(notasFiscais.map((n) => n.transactionId).filter(Boolean))
+    const vinculados = new Set(notasFiscais.flatMap((n) => n.transactionIds))
     return transactions.filter((t) => t.type === 'Receber' && t.status === 'Pago' && !vinculados.has(t.id))
   }, [transactions, notasFiscais])
 
@@ -52,7 +52,7 @@ export default function NotasFiscaisSection() {
   // navegar — busca e o filtro "só sem vínculo" ajudam a achar o que falta.
   const notasFiltradas = useMemo(() => {
     let lista = notasFiscais
-    if (soSemVinculo) lista = lista.filter((n) => !n.transactionId)
+    if (soSemVinculo) lista = lista.filter((n) => n.transactionIds.length === 0)
     const termo = busca.trim().toLowerCase()
     if (termo) {
       lista = lista.filter(
@@ -222,7 +222,7 @@ export default function NotasFiscaisSection() {
                 const mesesDoAno = notasAgrupadas.get(ano)!
                 const itensDoAno = Array.from(mesesDoAno.values()).flat()
                 const totalAno = itensDoAno.reduce((s, n) => s + n.valor, 0)
-                const pendentesAno = itensDoAno.filter((n) => !n.transactionId).length
+                const pendentesAno = itensDoAno.filter((n) => n.transactionIds.length === 0).length
                 const aberto = anoAberto(ano)
                 const mesesOrdenados = Array.from(mesesDoAno.keys()).sort((a, b) => b.localeCompare(a))
                 return (
@@ -249,7 +249,7 @@ export default function NotasFiscaisSection() {
                         {mesesOrdenados.map((mes) => {
                           const itens = mesesDoAno.get(mes)!
                           const total = itens.reduce((s, n) => s + n.valor, 0)
-                          const pendentes = itens.filter((n) => !n.transactionId).length
+                          const pendentes = itens.filter((n) => n.transactionIds.length === 0).length
                           const mesEstaAberto = mesAberto(mes)
                           return (
                             <div key={mes} className="flex flex-col gap-1.5">
@@ -275,7 +275,10 @@ export default function NotasFiscaisSection() {
                               {mesEstaAberto && (
                                 <div className="flex flex-col gap-1.5">
                                   {itens.map((n) => {
-                                    const tx = n.transactionId ? transactions.find((t) => t.id === n.transactionId) : undefined
+                                    const vinculos = n.transactionIds
+                                      .map((id) => transactions.find((t) => t.id === id))
+                                      .filter((t): t is Transaction => !!t)
+                                    const totalVinculado = vinculos.reduce((s, t) => s + t.value, 0)
                                     return (
                                       <div key={n.id} className="flex items-center gap-3 bg-base-850/60 rounded-lg px-3 py-2 flex-wrap sm:flex-nowrap">
                                         <div className="flex-1 min-w-0">
@@ -286,16 +289,27 @@ export default function NotasFiscaisSection() {
                                         <button
                                           onClick={() => setVinculando(n)}
                                           className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition max-w-[230px] shrink-0 ${
-                                            tx ? 'bg-positive-500/12 border-positive-500/30 text-positive-400' : 'bg-warning-500/12 border-warning-500/30 text-warning-400'
+                                            vinculos.length === 0
+                                              ? 'bg-warning-500/12 border-warning-500/30 text-warning-400'
+                                              : vinculos.length === 1
+                                                ? 'bg-positive-500/12 border-positive-500/30 text-positive-400'
+                                                : 'bg-accent-500/12 border-accent-500/30 text-accent-300'
                                           }`}
                                         >
-                                          {tx ? <Check className="w-3.5 h-3.5 shrink-0" /> : <Link2 className="w-3.5 h-3.5 shrink-0" />}
-                                          {tx ? (
-                                            <span className="truncate text-left">
-                                              {new Date(tx.dueDate + 'T12:00:00').toLocaleDateString('pt-BR')} · {clientName(tx.clientId)}
-                                            </span>
-                                          ) : (
-                                            <span>Vincular recebimento</span>
+                                          {vinculos.length === 0 && <><Link2 className="w-3.5 h-3.5 shrink-0" /><span>Vincular recebimento</span></>}
+                                          {vinculos.length === 1 && (
+                                            <>
+                                              <Check className="w-3.5 h-3.5 shrink-0" />
+                                              <span className="truncate text-left">
+                                                {new Date(vinculos[0].dueDate + 'T12:00:00').toLocaleDateString('pt-BR')} · {clientName(vinculos[0].clientId)}
+                                              </span>
+                                            </>
+                                          )}
+                                          {vinculos.length > 1 && (
+                                            <>
+                                              <Check className="w-3.5 h-3.5 shrink-0" />
+                                              <span className="truncate text-left">{vinculos.length} vinculados · {formatBRL(totalVinculado)}</span>
+                                            </>
                                           )}
                                         </button>
                                         <button onClick={() => abrirEdicao(n)} className="p-1.5 text-base-400 hover:text-accent-400 hover:bg-base-800 rounded transition shrink-0">
@@ -359,8 +373,8 @@ export default function NotasFiscaisSection() {
           recebiveis={recebiveisDisponiveis}
           clientName={clientName}
           onClose={() => setVinculando(null)}
-          onSelect={(transactionId) => {
-            vincularTransacao.mutate({ notaId: vinculando.id, transactionId })
+          onConfirm={(transactionIds) => {
+            vincularTransacoes.mutate({ notaId: vinculando.id, transactionIds })
             setVinculando(null)
           }}
         />
@@ -370,25 +384,33 @@ export default function NotasFiscaisSection() {
 }
 
 // Troca o <select> nativo (que ficava ilegível com dezenas de "Mensalidade
-// Assessoria — R$ 1.621,00" iguais) por um modal com busca: mostra data,
-// cliente, descrição e status completos, escopa por padrão na competência da
-// nota (o ano todo tem centenas de recebimentos), sugere o melhor candidato
-// por valor+cliente, e esconde recebimentos já vinculados a outra nota.
+// Assessoria — R$ 1.621,00" iguais) por um modal com busca e checkboxes:
+// mostra data, cliente, descrição e status completos, escopa por padrão na
+// competência da nota (o ano todo tem centenas de recebimentos), permite
+// marcar vários recebimentos de uma vez (ex: 6 mensalidades consolidadas
+// numa nota só) e esconde recebimentos já vinculados a outra nota.
 function VincularModal({
-  nota, notasFiscais, recebiveis, clientName, onClose, onSelect,
+  nota, notasFiscais, recebiveis, clientName, onClose, onConfirm,
 }: {
   nota: NotaFiscalEmitida
   notasFiscais: NotaFiscalEmitida[]
   recebiveis: Transaction[]
   clientName: (id: string | null) => string
   onClose: () => void
-  onSelect: (transactionId: string | null) => void
+  onConfirm: (transactionIds: string[]) => void
 }) {
   const [query, setQuery] = useState('')
   const [escopoTodasDatas, setEscopoTodasDatas] = useState(false)
   const [mostrarVinculadas, setMostrarVinculadas] = useState(false)
+  const [selecionados, setSelecionados] = useState<Set<string>>(new Set(nota.transactionIds))
 
-  const vinculadaAOutra = (txId: string) => notasFiscais.find((n) => n.transactionId === txId && n.id !== nota.id)
+  const vinculadaAOutra = (txId: string) => notasFiscais.find((n) => n.id !== nota.id && n.transactionIds.includes(txId))
+
+  const toggleSelecionado = (txId: string) => setSelecionados((atual) => {
+    const proximo = new Set(atual)
+    if (proximo.has(txId)) proximo.delete(txId); else proximo.add(txId)
+    return proximo
+  })
 
   const candidatos = useMemo(() => {
     let lista = recebiveis
@@ -403,47 +425,25 @@ function VincularModal({
           String(t.value).includes(termo.replace(/\D/g, ''))
       )
     }
-    if (!mostrarVinculadas) lista = lista.filter((t) => t.id === nota.transactionId || !vinculadaAOutra(t.id))
-    // O vínculo atual sempre aparece, mesmo fora do escopo/busca padrão —
-    // senão some da lista e parece que foi perdido.
-    if (nota.transactionId && !lista.some((t) => t.id === nota.transactionId)) {
-      const atual = recebiveis.find((t) => t.id === nota.transactionId)
-      if (atual) lista = [atual, ...lista]
-    }
+    if (!mostrarVinculadas) lista = lista.filter((t) => selecionados.has(t.id) || !vinculadaAOutra(t.id))
+    // Todo selecionado continua aparecendo mesmo fora do escopo/busca atual —
+    // senão ele "some" da lista e parece que foi desmarcado.
+    const idsNaLista = new Set(lista.map((t) => t.id))
+    const faltando = recebiveis.filter((t) => selecionados.has(t.id) && !idsNaLista.has(t.id))
+    if (faltando.length > 0) lista = [...faltando, ...lista]
     return lista
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [recebiveis, escopoTodasDatas, query, nota, mostrarVinculadas, notasFiscais])
-
-  const scoreMatch = (t: Transaction) => {
-    let pontos = 0
-    if (t.value === nota.valor) pontos += 3
-    if (t.clientId && t.clientId === nota.clientId) pontos += 2
-    if (!vinculadaAOutra(t.id)) pontos += 1
-    return pontos
-  }
-
-  const sugestao =
-    query.trim() === '' && !escopoTodasDatas
-      ? candidatos
-          .filter((t) => t.id !== nota.transactionId)
-          .reduce<Transaction | null>((best, t) => {
-            const pontos = scoreMatch(t)
-            if (pontos >= 4 && (!best || pontos > scoreMatch(best))) return t
-            return best
-          }, null)
-      : null
-
-  const restantes = candidatos.filter((t) => t.id !== sugestao?.id).sort((a, b) => b.dueDate.localeCompare(a.dueDate))
+  }, [recebiveis, escopoTodasDatas, query, nota, mostrarVinculadas, notasFiscais, selecionados])
 
   const grupos = useMemo(() => {
     const porMes = new Map<string, Transaction[]>()
-    restantes.forEach((t) => {
+    candidatos.forEach((t) => {
       const chave = t.dueDate.slice(0, 7)
       if (!porMes.has(chave)) porMes.set(chave, [])
       porMes.get(chave)!.push(t)
     })
     return Array.from(porMes.entries()).sort((a, b) => b[0].localeCompare(a[0]))
-  }, [restantes])
+  }, [candidatos])
 
   const hiddenCount = useMemo(() => {
     let lista = recebiveis
@@ -457,41 +457,40 @@ function VincularModal({
           new Date(t.dueDate + 'T12:00:00').toLocaleDateString('pt-BR').includes(termo)
       )
     }
-    return lista.filter((t) => t.id !== nota.transactionId && vinculadaAOutra(t.id)).length
+    return lista.filter((t) => !selecionados.has(t.id) && vinculadaAOutra(t.id)).length
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [recebiveis, escopoTodasDatas, query, nota])
+  }, [recebiveis, escopoTodasDatas, query, nota, selecionados])
 
-  const renderCandidato = (t: Transaction, sugerido?: boolean) => {
+  const totalSelecionado = recebiveis.filter((t) => selecionados.has(t.id)).reduce((s, t) => s + t.value, 0)
+  const diff = totalSelecionado - nota.valor
+
+  const renderCandidato = (t: Transaction) => {
+    const checked = selecionados.has(t.id)
     const outra = vinculadaAOutra(t.id)
-    const bloqueado = !!outra && t.id !== nota.transactionId
-    const atual = t.id === nota.transactionId
+    const bloqueado = !!outra && !checked
     return (
-      <button
+      <label
         key={t.id}
-        disabled={bloqueado}
-        onClick={() => onSelect(t.id)}
-        className={`w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-left transition ${
+        className={`flex items-center gap-3 rounded-lg px-3 py-2.5 transition ${
           bloqueado
             ? 'opacity-40 cursor-not-allowed'
-            : sugerido || atual
-              ? 'bg-accent-500/10 border border-accent-500/30 hover:bg-accent-500/15'
-              : 'hover:bg-base-850 border border-transparent'
+            : checked
+              ? 'bg-accent-500/10 border border-accent-500/30 hover:bg-accent-500/15 cursor-pointer'
+              : 'hover:bg-base-850 border border-transparent cursor-pointer'
         }`}
       >
+        <input type="checkbox" className="sr-only" checked={checked} disabled={bloqueado} onChange={() => toggleSelecionado(t.id)} />
+        <span className={`w-4 h-4 rounded border shrink-0 flex items-center justify-center ${checked ? 'bg-accent-500 border-accent-500' : 'border-base-600'}`}>
+          {checked && <Check className="w-3 h-3 text-base-950" />}
+        </span>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-1.5 text-[12.5px] text-base-200">
-            {sugerido && (
-              <span className="shrink-0 text-[9px] font-extrabold uppercase tracking-wide bg-accent-400 text-base-950 rounded px-1.5 py-px">Sugestão</span>
-            )}
-            {atual && (
-              <span className="shrink-0 text-[9px] font-extrabold uppercase tracking-wide bg-base-600 text-base-100 rounded px-1.5 py-px">Vínculo atual</span>
-            )}
             <span className="truncate">{t.description} — {clientName(t.clientId)}</span>
           </div>
           <div className="flex items-center gap-2 flex-wrap mt-0.5">
             <span className="font-mono text-[10.5px] text-base-500">{new Date(t.dueDate + 'T12:00:00').toLocaleDateString('pt-BR')}</span>
             <StatusBadge status={t.status} />
-            {outra && t.id !== nota.transactionId && (
+            {outra && !checked && (
               <span className="text-[9.5px] font-bold uppercase tracking-wide bg-base-700 text-base-400 rounded px-1.5 py-px">
                 Vinculado à {outra.numero ?? 'outra nota'}
               </span>
@@ -499,12 +498,12 @@ function VincularModal({
           </div>
         </div>
         <span className="font-mono text-[13px] font-bold text-base-200 shrink-0">{formatBRL(t.value)}</span>
-      </button>
+      </label>
     )
   }
 
   return (
-    <Modal open onClose={onClose} title="Vincular recebimento" maxWidth="max-w-xl">
+    <Modal open onClose={onClose} title="Vincular recebimentos" maxWidth="max-w-xl">
       <div className="flex flex-col gap-3 -mt-1">
         <p className="text-[11.5px] text-base-500">
           Nota <span className="font-semibold text-base-300">{nota.numero ?? 'sem número'}</span> · {clientName(nota.clientId)} ·{' '}
@@ -535,13 +534,7 @@ function VincularModal({
           </button>
         </div>
 
-        {nota.transactionId && (
-          <button onClick={() => onSelect(null)} className="flex items-center gap-1.5 text-[11px] font-semibold text-negative-400 hover:text-negative-300 self-start">
-            <X className="w-3 h-3" /> Remover vínculo atual
-          </button>
-        )}
-
-        <div className="max-h-[50vh] overflow-y-auto -mx-2 px-2">
+        <div className="max-h-[42vh] overflow-y-auto -mx-2 px-2">
           {candidatos.length === 0 ? (
             <p className="text-center text-[12px] text-base-500 py-8">
               Nenhum recebimento encontrado nesse escopo.
@@ -550,7 +543,6 @@ function VincularModal({
             </p>
           ) : (
             <div className="flex flex-col gap-1">
-              {sugestao && renderCandidato(sugestao, true)}
               {grupos.map(([mes, itens]) => (
                 <div key={mes}>
                   <p className="text-[10px] font-bold uppercase tracking-wider text-base-500 px-1 pt-2.5 pb-1">
@@ -568,6 +560,22 @@ function VincularModal({
               </button>
             </div>
           )}
+        </div>
+
+        <div className="-mx-6 -mb-6 px-6 py-4 bg-base-925 border-t border-base-800 flex flex-col gap-2 sticky bottom-0">
+          <div className="flex justify-between items-center text-[12px]">
+            <span className="text-base-400">{selecionados.size} recebimento{selecionados.size === 1 ? '' : 's'} selecionado{selecionados.size === 1 ? '' : 's'}</span>
+            <span className="font-mono font-bold text-base-100">{formatBRL(totalSelecionado)}</span>
+          </div>
+          {selecionados.size > 0 && (
+            <div className={`text-center text-[11px] font-bold rounded-full py-1 ${Math.abs(diff) < 0.02 ? 'bg-positive-500/10 text-positive-400' : 'bg-warning-500/10 text-warning-400'}`}>
+              {Math.abs(diff) < 0.02 ? 'Confere com o valor da nota' : `Diferença: ${formatBRL(diff)}`}
+            </div>
+          )}
+          <div className="flex gap-2">
+            <Button variant="secondary" className="flex-1 justify-center" onClick={onClose}>Cancelar</Button>
+            <Button className="flex-1 justify-center" onClick={() => onConfirm(Array.from(selecionados))}>Confirmar vínculos</Button>
+          </div>
         </div>
       </div>
     </Modal>

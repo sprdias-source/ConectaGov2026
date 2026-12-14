@@ -978,7 +978,12 @@ export interface NotaFiscalEmitida {
   competencia: string
   valor: number
   descricao: string | null
-  transactionId: string | null
+  // Vínculo múltiplo (ver migration 069): uma nota pode cobrir vários
+  // lançamentos de Contas a Receber (ex: 6 mensalidades consolidadas numa
+  // única nota emitida só no fim do contrato) — é só pra conferência de
+  // pagamento, não afeta o RBT12/DAS (que usa valor+competência da própria
+  // nota, já que é isso que a Receita Federal também enxerga).
+  transactionIds: string[]
   status: NotaFiscalStatus
   createdAt: string
   updatedAt: string

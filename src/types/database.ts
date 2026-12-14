@@ -2707,7 +2707,6 @@ export type Database = {
           id: string
           numero: string | null
           status: string
-          transaction_id: string | null
           updated_at: string
           user_id: string
           valor: number
@@ -2721,7 +2720,6 @@ export type Database = {
           id?: string
           numero?: string | null
           status?: string
-          transaction_id?: string | null
           updated_at?: string
           user_id: string
           valor: number
@@ -2735,7 +2733,6 @@ export type Database = {
           id?: string
           numero?: string | null
           status?: string
-          transaction_id?: string | null
           updated_at?: string
           user_id?: string
           valor?: number
@@ -2748,10 +2745,42 @@ export type Database = {
             referencedRelation: "clients"
             referencedColumns: ["id"]
           },
+        ]
+      }
+      notas_fiscais_vinculos: {
+        Row: {
+          created_at: string
+          id: string
+          nota_fiscal_id: string
+          transaction_id: string
+          user_id: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          nota_fiscal_id: string
+          transaction_id: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          nota_fiscal_id?: string
+          transaction_id?: string
+          user_id?: string
+        }
+        Relationships: [
           {
-            foreignKeyName: "notas_fiscais_emitidas_transaction_id_fkey"
-            columns: ["transaction_id"]
+            foreignKeyName: "notas_fiscais_vinculos_nota_fiscal_id_fkey"
+            columns: ["nota_fiscal_id"]
             isOneToOne: false
+            referencedRelation: "notas_fiscais_emitidas"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "notas_fiscais_vinculos_transaction_id_fkey"
+            columns: ["transaction_id"]
+            isOneToOne: true
             referencedRelation: "transactions"
             referencedColumns: ["id"]
           },
