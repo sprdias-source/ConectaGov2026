@@ -68,7 +68,22 @@ export default function NotasFiscaisSection() {
 
   // Agrupado em dois níveis (ano -> mês de emissão) — com um ano inteiro de
   // notas a lista crua fica enorme, e o próximo ano só vai piorar isso.
+  //
+  // Dentro de cada mês: data de emissão manda (crescente); só quando duas
+  // notas têm a mesma data o número desempata, do menor pro maior. Com data
+  // primeiro, uma nota retroativa (lançada depois mas com data de emissão
+  // mais antiga) aparece na posição cronológica real dela, não "no fim"
+  // pelo número — é assim que o usuário confirmou que precisa, já que vai
+  // lançar notas retroativas com data menor e numeração maior.
   const notasAgrupadas = useMemo(() => {
+    const comparaNotas = (a: NotaFiscalEmitida, b: NotaFiscalEmitida) => {
+      if (a.dataEmissao !== b.dataEmissao) return a.dataEmissao.localeCompare(b.dataEmissao)
+      if (!a.numero && !b.numero) return 0
+      if (!a.numero) return 1
+      if (!b.numero) return -1
+      return a.numero.localeCompare(b.numero, 'pt-BR', { numeric: true })
+    }
+
     const porAno = new Map<string, Map<string, NotaFiscalEmitida[]>>()
     for (const n of notasFiltradas) {
       const ano = n.dataEmissao.slice(0, 4)
@@ -77,6 +92,9 @@ export default function NotasFiscaisSection() {
       const porMes = porAno.get(ano)!
       if (!porMes.has(mes)) porMes.set(mes, [])
       porMes.get(mes)!.push(n)
+    }
+    for (const porMes of porAno.values()) {
+      for (const itens of porMes.values()) itens.sort(comparaNotas)
     }
     return porAno
   }, [notasFiltradas])
