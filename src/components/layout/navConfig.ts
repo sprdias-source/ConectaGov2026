@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, FolderKanban, Wallet, CalendarRange, FileBarChart,
   Receipt, FileSignature, Users, Calculator, ShieldCheck, Target, FileText, UserCog, UserCircle,
-  AlarmClock, DollarSign, ScrollText, ClipboardList, BookOpen, ClipboardCheck, Percent, LayoutGrid, CalendarDays, Sun, type LucideIcon,
+  DollarSign, ScrollText, ClipboardList, BookOpen, ClipboardCheck, Percent, LayoutGrid, CalendarDays, Sun, type LucideIcon,
 } from 'lucide-react'
 export interface NavItem {
   key: string
@@ -34,7 +34,8 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { key: 'hoje', label: 'Hoje', path: '/hoje', icon: Sun },
       { key: 'agenda', label: 'Agenda', path: '/agenda', icon: CalendarDays },
-      { key: 'central-prazos', label: 'Central de Prazos', path: '/central-prazos', icon: AlarmClock },
+      { key: 'central-prazos-documentacao', label: 'Prazos — Documentação', path: '/central-prazos/documentacao', icon: ScrollText },
+      { key: 'central-prazos-financeiro', label: 'Prazos — Financeiro', path: '/central-prazos/financeiro', icon: Wallet },
       { key: 'pendencias', label: 'Pendências', path: '/pendencias', icon: ClipboardList },
       { key: 'calculadora-preco', label: 'Calculadora de Preço', path: '/calculadora-preco', icon: Percent },
     ],

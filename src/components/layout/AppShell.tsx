@@ -111,16 +111,16 @@ export default function AppShell({ children }: { children: ReactNode }) {
     navigate('/')
   }
 
-  // Contagem de itens urgentes pro badge da Central de Prazos: certidões
-  // vencendo/vencidas + lançamentos financeiros atrasados + plataformas
-  // vencendo/vencidas + oportunidades urgentes/vencidas (edital enviado ao
-  // cliente sem resposta) + empenhos vencendo/vencidos + comissões cuja
-  // prefeitura já liquidou mas o cliente ainda não repassou. Mantido
-  // simples de propósito — o detalhe completo (incluindo pregões próximos)
-  // fica só na própria tela, aqui é só o "chame a atenção".
-  const alertasUrgentes =
+  // Contagem de itens urgentes pros badges das duas Central de Prazos —
+  // Documentação (certidões vencendo/vencidas + plataformas vencendo/
+  // vencidas + oportunidades urgentes/vencidas, edital enviado ao cliente
+  // sem resposta) e Financeiro (lançamentos financeiros atrasados +
+  // empenhos vencendo/vencidos + comissões cuja prefeitura já liquidou mas
+  // o cliente ainda não repassou). Mantido simples de propósito — o
+  // detalhe completo (incluindo pregões próximos) fica só em cada tela,
+  // aqui é só o "chame a atenção".
+  const alertasDocumentacao =
     clientDocuments.filter((d) => d.status === 'vencendo' || d.status === 'vencido').length +
-    transactions.filter((t) => statusExibidoTransacao(t) === 'Atrasado').length +
     clientPlatforms.filter((cp) => {
       const status = calcPlatformStatus(cp.dataVencimento, cp.diasAvisoVencimento)
       return status === 'vencendo' || status === 'vencida'
@@ -128,13 +128,19 @@ export default function AppShell({ children }: { children: ReactNode }) {
     opportunities.filter((o) => {
       const status = calcOpportunityStatus(o)
       return status === 'urgente' || status === 'vencida'
-    }).length +
+    }).length
+  const alertasFinanceiro =
+    transactions.filter((t) => statusExibidoTransacao(t) === 'Atrasado').length +
     empenhos.filter((e) => {
       if (!e.isActive || e.status === 'Cancelado') return false
       const status = calcEmpenhoVencimentoStatus(e.dataVencimento)
       return status === 'vencendo' || status === 'vencido'
     }).length +
     transactions.filter(isRepasseAtrasado).length
+  const alertasPorNavKey: Record<string, number> = {
+    'central-prazos-documentacao': alertasDocumentacao,
+    'central-prazos-financeiro': alertasFinanceiro,
+  }
 
   // Conteúdo completo do menu (busca, patrimônio, contas/cartões, grupos de
   // navegação) — reaproveitado tanto no painel expandido normal quanto na
@@ -243,9 +249,9 @@ export default function AppShell({ children }: { children: ReactNode }) {
                 >
                   <item.icon className="w-4 h-4 shrink-0" />
                   {item.label}
-                  {item.key === 'central-prazos' && alertasUrgentes > 0 && (
+                  {(alertasPorNavKey[item.key] ?? 0) > 0 && (
                     <span className="ml-auto text-[10px] font-bold bg-negative-500 text-white rounded-full min-w-[18px] h-[18px] px-1 flex items-center justify-center shrink-0">
-                      {alertasUrgentes > 9 ? '9+' : alertasUrgentes}
+                      {alertasPorNavKey[item.key] > 9 ? '9+' : alertasPorNavKey[item.key]}
                     </span>
                   )}
                 </NavLink>
@@ -354,9 +360,9 @@ export default function AppShell({ children }: { children: ReactNode }) {
                   }
                 >
                   <item.icon className="w-4 h-4" />
-                  {item.key === 'central-prazos' && alertasUrgentes > 0 && (
+                  {(alertasPorNavKey[item.key] ?? 0) > 0 && (
                     <span className="absolute -top-1 -right-1 text-[9px] font-bold bg-negative-500 text-white rounded-full min-w-[15px] h-[15px] px-0.5 flex items-center justify-center">
-                      {alertasUrgentes > 9 ? '9+' : alertasUrgentes}
+                      {alertasPorNavKey[item.key] > 9 ? '9+' : alertasPorNavKey[item.key]}
                     </span>
                   )}
                 </NavLink>

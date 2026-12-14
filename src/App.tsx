@@ -1,4 +1,4 @@
-import { Routes, Route } from 'react-router-dom'
+import { Routes, Route, Navigate } from 'react-router-dom'
 import { AlertTriangle, X, WifiOff, Loader2 } from 'lucide-react'
 import { lazy, Suspense, useState } from 'react'
 import RequireAuth from './components/layout/RequireAuth'
@@ -26,7 +26,8 @@ const BIConcorrenciaPage = lazy(() => import('./pages/BIConcorrenciaPage'))
 const ExtratoOFXPage = lazy(() => import('./pages/ExtratoOFXPage'))
 const UsuariosPage = lazy(() => import('./pages/UsuariosPage'))
 const MinhaContaPage = lazy(() => import('./pages/MinhaContaPage'))
-const CentralPrazosPage = lazy(() => import('./pages/CentralPrazosPage'))
+const CentralPrazosDocumentacaoPage = lazy(() => import('./pages/CentralPrazosDocumentacaoPage'))
+const CentralPrazosFinanceiroPage = lazy(() => import('./pages/CentralPrazosFinanceiroPage'))
 const RentabilidadePage = lazy(() => import('./pages/RentabilidadePage'))
 const EmissaoNfsePage = lazy(() => import('./pages/EmissaoNfsePage'))
 const PendenciasPage = lazy(() => import('./pages/PendenciasPage'))
@@ -94,7 +95,11 @@ function RotasAutenticadas() {
             <Route path="/agenda" element={<AgendaPage />} />
             <Route path="/kanban" element={<KanbanLicitacoesPage />} />
             <Route path="/licitacoes/:id" element={<LicitacaoPage />} />
-            <Route path="/central-prazos" element={<CentralPrazosPage />} />
+            {/* Rota antiga, dividida em Documentação/Financeiro — mantida como
+                redirecionamento pra não quebrar favoritos/links já salvos. */}
+            <Route path="/central-prazos" element={<Navigate to="/central-prazos/documentacao" replace />} />
+            <Route path="/central-prazos/documentacao" element={<CentralPrazosDocumentacaoPage />} />
+            <Route path="/central-prazos/financeiro" element={<CentralPrazosFinanceiroPage />} />
             <Route path="/pendencias" element={<PendenciasPage />} />
             <Route path="/modelos" element={<ModelosPage />} />
             <Route path="/calculadora-preco" element={<CalculadoraPrecoPage />} />

@@ -103,19 +103,19 @@ export default function NotificationBell() {
                 </div>
               )}
               {certidoesVencendo > 0 && (
-                <button onClick={() => irPara('/central-prazos')} className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-base-850/60 transition">
+                <button onClick={() => irPara('/central-prazos/documentacao')} className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-base-850/60 transition">
                   <span className="flex items-center gap-1.5 text-[12px] text-base-300"><FileWarning className="w-3.5 h-3.5 text-warning-400" /> Certidões vencendo/vencidas</span>
                   <span className="text-[11px] font-bold text-warning-400">{certidoesVencendo}</span>
                 </button>
               )}
               {financeiroAtrasado > 0 && (
-                <button onClick={() => irPara('/central-prazos')} className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-base-850/60 transition">
+                <button onClick={() => irPara('/central-prazos/financeiro')} className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-base-850/60 transition">
                   <span className="flex items-center gap-1.5 text-[12px] text-base-300"><Clock className="w-3.5 h-3.5 text-negative-400" /> Lançamentos financeiros atrasados</span>
                   <span className="text-[11px] font-bold text-negative-400">{financeiroAtrasado}</span>
                 </button>
               )}
               {plataformasVencendo > 0 && (
-                <button onClick={() => irPara('/central-prazos')} className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-base-850/60 transition">
+                <button onClick={() => irPara('/central-prazos/documentacao')} className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-base-850/60 transition">
                   <span className="flex items-center gap-1.5 text-[12px] text-base-300"><Globe className="w-3.5 h-3.5 text-warning-400" /> Plataformas vencendo</span>
                   <span className="text-[11px] font-bold text-warning-400">{plataformasVencendo}</span>
                 </button>
