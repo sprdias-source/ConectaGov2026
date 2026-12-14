@@ -6,6 +6,7 @@ import { useAuth } from './useAuth'
 import { useTransactions } from './useTransactions'
 import { useFinancialAccounts } from './useFinancialAccounts'
 import { useRegimeTributario } from './useRegimeTributario'
+import { useNotasFiscais } from './useNotasFiscais'
 import { contasInternasIds } from './useAccountBalances'
 import type { SimplesNacionalFaixa, SimplesNacionalPartilha, TributoPartilha } from '../types/domain'
 
@@ -78,6 +79,7 @@ export function useSimplesNacional() {
   const { transactions } = useTransactions()
   const { accounts } = useFinancialAccounts()
   const { historico } = useRegimeTributario()
+  const { notasFiscais } = useNotasFiscais()
 
   // Lançamento vinculado a uma conta Caixa Interno (fictícia, controle
   // pessoal) não é receita de verdade — não pode entrar na base do
@@ -147,15 +149,40 @@ export function useSimplesNacional() {
     onSuccess: invalidateFaixas,
   })
 
-  // RBT12: soma da receita bruta (transactions type='Receber') dos últimos
-  // 12 meses corridos até a competência de referência, por data de
-  // vencimento (mesma convenção de "competência" usada no resto do app —
-  // Relatórios, Dashboard). Não filtra por status: é regime de competência,
-  // não de caixa — o valor de uma competência fechada não pode ficar se
-  // mexendo conforme parcelas atrasadas vão sendo pagas depois. Inclui o
-  // período em que a empresa era MEI: é o mesmo CNPJ, sem interrupção de
-  // atividade (transformação de Empresário Individual em Sociedade
-  // Limitada), então não há "início de atividade" novo pra zerar o RBT12.
+  // Receita de UM mês, no padrão híbrido: nota fiscal é o registro real
+  // (contabilidade de verdade) e vale sempre que existir; sem nenhuma nota
+  // lançada pra aquele mês — caso do período em que a empresa ainda era MEI
+  // e não emitia nota dentro do sistema — cai pra soma das transações de
+  // Contas a Receber daquele mês, que era a única fonte antes de notas
+  // fiscais existirem aqui. `baseadoEmNotas` diz qual das duas fontes foi
+  // usada, pra UI poder avisar quando o número é o fallback (e não a nota
+  // real) numa competência deste ano — sinal de nota ainda não registrada.
+  const receitaDoMes = (mesRef: string): { valor: number; baseadoEmNotas: boolean } => {
+    const notasDoMes = notasFiscais.filter((n) => n.competencia === mesRef)
+    if (notasDoMes.length > 0) {
+      return { valor: notasDoMes.reduce((s, n) => s + n.valor, 0), baseadoEmNotas: true }
+    }
+    const valor = transactionsReais
+      .filter((t) => t.type === 'Receber' && t.dueDate.slice(0, 7) === mesRef)
+      // Juros e multa recebidos por atraso são receita financeira, não
+      // integram a receita bruta que forma a base do Simples Nacional —
+      // sem excluir isso, um cliente que paga atrasado infla a base e pode
+      // empurrar a empresa pra uma faixa mais cara indevidamente.
+      .reduce((s, t) => s + t.value - (t.juros ?? 0) - (t.multa ?? 0), 0)
+    return { valor, baseadoEmNotas: false }
+  }
+
+  // RBT12: soma da receita bruta dos últimos 12 meses corridos até a
+  // competência de referência, mês a mês — cada mês usa nota fiscal quando
+  // existir, senão Contas a Receber (ver receitaDoMes). Não filtra por
+  // status: é regime de competência, não de caixa — o valor de uma
+  // competência fechada não pode ficar se mexendo conforme parcelas
+  // atrasadas vão sendo pagas depois. Inclui o período em que a empresa era
+  // MEI: é o mesmo CNPJ, sem interrupção de atividade (transformação de
+  // Empresário Individual em Sociedade Limitada), então não há "início de
+  // atividade" novo pra zerar o RBT12 — é justamente esse período MEI que
+  // aciona o fallback pra Contas a Receber, já que não existe nota fiscal
+  // dele no sistema.
   //
   // Empresa com menos de 12 meses de atividade até a competência de
   // referência (LC 123/2006 art. 18 §2º): a soma não é da janela inteira de
@@ -175,18 +202,13 @@ export function useSimplesNacional() {
       : null
     const inicioReal = inicioAtividadeMes && inicioAtividadeMes > inicioJanela ? inicioAtividadeMes : inicioJanela
 
-    const somaPeriodo = transactionsReais
-      .filter((t) => t.type === 'Receber')
-      .filter((t) => {
-        const d = new Date(t.dueDate + 'T12:00:00')
-        const dMesInicio = new Date(d.getFullYear(), d.getMonth(), 1)
-        return dMesInicio >= inicioReal && dMesInicio < fim
-      })
-      // Juros e multa recebidos por atraso são receita financeira, não
-      // integram a receita bruta que forma a base do Simples Nacional —
-      // sem excluir isso, um cliente que paga atrasado infla o RBT12 e
-      // pode empurrar a empresa pra uma faixa mais cara indevidamente.
-      .reduce((s, t) => s + t.value - (t.juros ?? 0) - (t.multa ?? 0), 0)
+    let somaPeriodo = 0
+    const cursor = new Date(inicioReal)
+    while (cursor < fim) {
+      const mesStr = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}`
+      somaPeriodo += receitaDoMes(mesStr).valor
+      cursor.setMonth(cursor.getMonth() + 1)
+    }
 
     let rbt12 = somaPeriodo
     if (inicioAtividadeMes && inicioAtividadeMes > inicioJanela) {
@@ -245,11 +267,7 @@ export function useSimplesNacional() {
       if (!faixaAtual) return null
 
       const aliquotaEfetiva = calcularAliquotaEfetiva(faixaAtual, rbt12)
-      const receitaMes = transactionsReais
-        .filter((t) => t.type === 'Receber' && t.dueDate.slice(0, 7) === competenciaRef)
-        // Mesma exclusão do RBT12: juros/multa recebidos não são receita
-        // operacional sujeita ao Simples Nacional.
-        .reduce((s, t) => s + t.value - (t.juros ?? 0) - (t.multa ?? 0), 0)
+      const { valor: receitaMes, baseadoEmNotas: receitaMesBaseadaEmNotas } = receitaDoMes(competenciaRef)
       const dasEstimado = receitaMes * (aliquotaEfetiva / 100)
 
       const breakdown = partilha
@@ -258,10 +276,13 @@ export function useSimplesNacional() {
 
       const faltaProximaFaixa = faixaAtual.faixa < 6 ? faixaAtual.rbt12Max - rbt12 : null
 
-      return { rbt12, faixaAtual, aliquotaEfetiva, receitaMes, dasEstimado, breakdown, faltaProximaFaixa, acimaDoSublimite: rbt12 > SUBLIMITE_RBT12 }
+      return {
+        rbt12, faixaAtual, aliquotaEfetiva, receitaMes, receitaMesBaseadaEmNotas, dasEstimado, breakdown,
+        faltaProximaFaixa, acimaDoSublimite: rbt12 > SUBLIMITE_RBT12,
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [transactionsReais, historico, faixas, partilha])
+  }, [transactionsReais, notasFiscais, historico, faixas, partilha])
 
   return {
     faixas,
