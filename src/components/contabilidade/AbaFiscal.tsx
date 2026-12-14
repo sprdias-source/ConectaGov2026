@@ -208,10 +208,16 @@ export default function AbaFiscal() {
               <Field label="Competência">
                 <Input type="month" value={competencia} onChange={(e) => setCompetencia(e.target.value)} />
               </Field>
-              <div className="flex justify-between text-[12px] mt-3 py-1">
+              <div className="flex justify-between items-center text-[12px] mt-3 py-1">
                 <span className="text-base-400">Receita do mês</span>
                 <span className="font-mono font-semibold text-base-200">{formatBRL(conferencia.receitaMes)}</span>
               </div>
+              {!conferencia.receitaMesBaseadaEmNotas && (
+                <p className="text-[10.5px] text-warning-400 flex items-start gap-1.5 -mt-0.5 mb-1">
+                  <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                  Sem nota fiscal registrada nesta competência — usando Contas a Receber. Se já emite nota pra este mês, registre em "Notas Fiscais Emitidas" pra este valor refletir a contabilidade real.
+                </p>
+              )}
               <div className="flex justify-between text-[12px] py-1">
                 <span className="text-base-400">DAS Estimado</span>
                 <span className="font-mono font-bold text-base-100">{formatBRL(conferencia.dasEstimado)}</span>
