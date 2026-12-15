@@ -63,6 +63,9 @@ type LinhaRentabilidade = {
   cliente: string
   porFonte: Record<FonteKey, number>
   total: number
+  // Soma de toda receita categorizada em alguma fonte, independente de quais
+  // fontes estão marcadas — usado só pro Ticket Médio (ver ticketMedio abaixo).
+  totalTodasFontes: number
   licitacoesGanhas: number
   licitacoesGanhasPeriodo: number
   licitacoesDisputadas: number
@@ -101,6 +104,7 @@ export default function RentabilidadePage() {
           cliente: clientName(id),
           porFonte: FONTES_VAZIAS(),
           total: 0,
+          totalTodasFontes: 0,
           licitacoesGanhas: 0,
           licitacoesGanhasPeriodo: 0,
           licitacoesDisputadas: 0,
@@ -117,8 +121,10 @@ export default function RentabilidadePage() {
       if (clientId !== 'todos' && t.clientId !== clientId) continue
       if (range && (!t.paymentDate || t.paymentDate < range.start || t.paymentDate > range.end)) continue
       const fonte = fonteDaCategoria(t.category)
-      if (!fonte || !fontesAtivas[fonte]) continue
+      if (!fonte) continue
       const entry = getOrCreate(t.clientId)
+      entry.totalTodasFontes += t.value
+      if (!fontesAtivas[fonte]) continue
       entry.porFonte[fonte] += t.value
       entry.total += t.value
     }
@@ -147,7 +153,12 @@ export default function RentabilidadePage() {
       .map((entry) => ({
         ...entry,
         taxaExito: entry.licitacoesDisputadas > 0 ? Math.round((entry.licitacoesGanhas / entry.licitacoesDisputadas) * 100) : 0,
-        ticketMedio: entry.licitacoesGanhasPeriodo > 0 ? entry.total / entry.licitacoesGanhasPeriodo : 0,
+        // Usa totalTodasFontes (não entry.total) porque licitacoesGanhasPeriodo
+        // conta licitações ganhas sem nenhum filtro de fonte — dividir pelo
+        // total já filtrado por fontesAtivas deflacionava o ticket médio
+        // sempre que alguma fonte era desmarcada, mesmo sem relação real com
+        // as licitações contadas no denominador.
+        ticketMedio: entry.licitacoesGanhasPeriodo > 0 ? entry.totalTodasFontes / entry.licitacoesGanhasPeriodo : 0,
       }))
       .sort((a, b) => b.total - a.total)
   }, [transactions, biddings, clients, range, fontesAtivas, clientId])
@@ -319,7 +330,7 @@ export default function RentabilidadePage() {
                 <Card className="p-4">
                   <p className="text-[10px] uppercase tracking-wider text-base-500 font-bold mb-1">Ticket Médio</p>
                   <p className="text-2xl font-extrabold font-mono text-accent-300">{linhaCliente && linhaCliente.ticketMedio > 0 ? formatBRL(linhaCliente.ticketMedio) : '—'}</p>
-                  <p className="text-[11px] text-base-500">total recebido ÷ licitações ganhas</p>
+                  <p className="text-[11px] text-base-500">receita total ÷ licitações ganhas (não varia com as fontes marcadas)</p>
                 </Card>
                 <Card className="p-4">
                   <p className="text-[10px] uppercase tracking-wider text-base-500 font-bold mb-1">Disputas</p>
