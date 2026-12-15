@@ -2700,10 +2700,13 @@ export type Database = {
       notas_fiscais_emitidas: {
         Row: {
           client_id: string | null
+          cliente_nome_extraido: string | null
           competencia: string
           created_at: string
           data_emissao: string
           descricao: string | null
+          extracao_erro: string | null
+          extracao_status: string | null
           id: string
           numero: string | null
           status: string
@@ -2713,10 +2716,13 @@ export type Database = {
         }
         Insert: {
           client_id?: string | null
+          cliente_nome_extraido?: string | null
           competencia: string
           created_at?: string
           data_emissao: string
           descricao?: string | null
+          extracao_erro?: string | null
+          extracao_status?: string | null
           id?: string
           numero?: string | null
           status?: string
@@ -2726,10 +2732,13 @@ export type Database = {
         }
         Update: {
           client_id?: string | null
+          cliente_nome_extraido?: string | null
           competencia?: string
           created_at?: string
           data_emissao?: string
           descricao?: string | null
+          extracao_erro?: string | null
+          extracao_status?: string | null
           id?: string
           numero?: string | null
           status?: string

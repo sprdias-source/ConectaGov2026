@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import { Plus, FileWarning, Link2, Trash2, Search, Check, Pencil, ChevronRight } from 'lucide-react'
+import { useMemo, useRef, useState } from 'react'
+import { Plus, FileWarning, Link2, Trash2, Search, Check, Pencil, ChevronRight, Upload, Loader2, FileText, AlertTriangle } from 'lucide-react'
 import { Card, EmptyState, StatusBadge } from '../ui/Primitives'
 import { Field, Input, Select, Button } from '../ui/FormControls'
 import CurrencyInput from '../ui/CurrencyInput'
@@ -9,6 +9,8 @@ import { formatBRL } from '../../hooks/useAccountBalances'
 import { useNotasFiscais } from '../../hooks/useNotasFiscais'
 import { useTransactions } from '../../hooks/useTransactions'
 import { useClients } from '../../hooks/useClients'
+import { useAttachedFiles, useNotaFiscalAnexos, validateFileBeforeUpload } from '../../hooks/useAttachedFiles'
+import { useToast } from '../../hooks/useToast'
 import { todayLocalISO } from '../../lib/dateUtils'
 import type { NotaFiscalEmitida, Transaction } from '../../types/domain'
 
@@ -16,9 +18,12 @@ import type { NotaFiscalEmitida, Transaction } from '../../types/domain'
 // da prefeitura). O relatório de divergência só é confiável se toda nota
 // emitida for registrada aqui.
 export default function NotasFiscaisSection() {
-  const { notasFiscais, addNotaFiscal, updateNotaFiscal, deleteNotaFiscal, vincularTransacoes } = useNotasFiscais()
+  const { notasFiscais, addNotaFiscal, updateNotaFiscal, deleteNotaFiscal, vincularTransacoes, importarNotaFiscalPdf, cancelarImportacao } = useNotasFiscais()
   const { transactions } = useTransactions()
   const { clients } = useClients()
+  const { anexosPorNota } = useNotaFiscalAnexos()
+  const { getDownloadUrl } = useAttachedFiles('nota_fiscal')
+  const { showToast } = useToast()
 
   const [formAberto, setFormAberto] = useState(false)
   const [editando, setEditando] = useState<NotaFiscalEmitida | null>(null)
@@ -34,6 +39,28 @@ export default function NotasFiscaisSection() {
   const [anosAbertos, setAnosAbertos] = useState<Set<string>>(new Set())
   const [mesesAbertos, setMesesAbertos] = useState<Set<string>>(new Set())
   const [inicializado, setInicializado] = useState(false)
+  const [importandoId, setImportandoId] = useState<string | null>(null)
+  const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null)
+  const [camposCarregadosPara, setCamposCarregadosPara] = useState<string | null>(null)
+  const importInputRef = useRef<HTMLInputElement>(null)
+
+  const notaImportando = importandoId ? notasFiscais.find((n) => n.id === importandoId) ?? null : null
+
+  // Assim que a leitura por IA sai de 'processando' (deu certo ou deu erro),
+  // preenche o formulário de revisão com o que já está gravado na própria
+  // linha da nota — Extrair-nota-fiscal grava direto nas colunas, então os
+  // valores já estão lá, só falta trazer pro estado do formulário pra virar
+  // editável. Ajustado direto no corpo do componente (mesmo padrão do bloco
+  // "inicializado" acima) em vez de um useEffect, pra não disparar o
+  // re-render em cascata que o lint já aponta pra esse tipo de sincronização.
+  if (notaImportando && notaImportando.extracaoStatus !== 'processando' && camposCarregadosPara !== notaImportando.id) {
+    setCamposCarregadosPara(notaImportando.id)
+    setNumero(notaImportando.numero ?? '')
+    setClientId(notaImportando.clientId ?? '')
+    setDataEmissao(notaImportando.dataEmissao)
+    setValor(notaImportando.valor)
+    setDescricao(notaImportando.descricao ?? '')
+  }
 
   const clientName = (id: string | null) => clients.find((c) => c.id === id)?.name ?? '—'
 
@@ -42,7 +69,10 @@ export default function NotasFiscaisSection() {
     [transactions]
   )
 
-  const notasSemVinculo = notasFiscais.filter((n) => n.transactionIds.length === 0)
+  // Rascunho pendente de revisão não entra no relatório de divergência —
+  // ele já aparece com seu próprio aviso ("Rascunho") na lista, e ainda nem
+  // tem valor confiável pra dizer se bate ou não com algum recebimento.
+  const notasSemVinculo = notasFiscais.filter((n) => n.status === 'confirmada' && n.transactionIds.length === 0)
   const recebimentosSemNota = useMemo(() => {
     const vinculados = new Set(notasFiscais.flatMap((n) => n.transactionIds))
     return transactions.filter((t) => t.type === 'Receber' && t.status === 'Pago' && !vinculados.has(t.id))
@@ -149,10 +179,12 @@ export default function NotasFiscaisSection() {
 
   const abrirNovo = () => {
     fecharForm()
+    setImportandoId(null)
     setFormAberto(true)
   }
 
   const abrirEdicao = (n: NotaFiscalEmitida) => {
+    setImportandoId(null)
     setEditando(n)
     setNumero(n.numero ?? '')
     setClientId(n.clientId ?? '')
@@ -172,19 +204,143 @@ export default function NotasFiscaisSection() {
     }
   }
 
+  const abrirImportar = () => {
+    fecharForm()
+    importInputRef.current?.click()
+  }
+
+  const arquivoSelecionadoParaImportar = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    const erroValidacao = validateFileBeforeUpload(file)
+    if (erroValidacao) {
+      showToast(erroValidacao, 'error')
+      return
+    }
+    importarNotaFiscalPdf.mutate(file, {
+      onSuccess: (notaId) => setImportandoId(notaId),
+      onError: (error) => showToast(error instanceof Error ? error.message : 'Falha ao importar o PDF.', 'error'),
+    })
+  }
+
+  // Reabre a revisão de um rascunho que ficou pendente (ex: a aba foi
+  // fechada antes de confirmar) — a linha já tem tudo que a IA leu, ou o
+  // placeholder em branco se a leitura ainda está rodando/deu erro.
+  const retomarRevisao = (n: NotaFiscalEmitida) => {
+    fecharForm()
+    setImportandoId(n.id)
+  }
+
+  const fecharImportacao = () => setImportandoId(null)
+
+  const salvarImportacao = () => {
+    if (!notaImportando || !valor || valor <= 0) return
+    const payload = {
+      numero: numero.trim() || null, clientId: clientId || null, dataEmissao, competencia: dataEmissao.slice(0, 7),
+      valor, descricao: descricao.trim() || null, status: 'confirmada' as const, extracaoStatus: null, extracaoErro: null,
+    }
+    updateNotaFiscal.mutate({ ...notaImportando, ...payload }, { onSuccess: fecharImportacao })
+  }
+
   return (
     <Card className="p-5">
       <div className="flex items-center justify-between mb-1">
         <h3 className="text-sm font-bold text-base-100">Notas Fiscais Emitidas</h3>
-        <button onClick={() => (formAberto ? fecharForm() : abrirNovo())} className="flex items-center gap-1 text-[11.5px] font-semibold text-accent-400 hover:text-accent-300">
-          <Plus className="w-3.5 h-3.5" /> Registrar nota fiscal
-        </button>
+        <div className="flex items-center gap-3">
+          <button onClick={abrirImportar} disabled={importarNotaFiscalPdf.isPending} className="flex items-center gap-1 text-[11.5px] font-semibold text-base-300 hover:text-accent-300 disabled:opacity-50">
+            {importarNotaFiscalPdf.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+            Importar PDF
+          </button>
+          <input ref={importInputRef} type="file" className="hidden" accept=".pdf,application/pdf" onChange={arquivoSelecionadoParaImportar} />
+          <button onClick={() => (formAberto ? fecharForm() : abrirNovo())} className="flex items-center gap-1 text-[11.5px] font-semibold text-accent-400 hover:text-accent-300">
+            <Plus className="w-3.5 h-3.5" /> Registrar nota fiscal
+          </button>
+        </div>
       </div>
       <p className="text-[12px] text-base-500 mb-3">
         Registro manual — a emissão ainda acontece no portal da prefeitura, fora do sistema. Vincule cada nota ao recebimento correspondente pra conferir se bate.
       </p>
 
-      {formAberto && (
+      {notaImportando && (
+        <div className="mb-4 pb-4 border-b border-base-800">
+          {notaImportando.extracaoStatus === 'processando' ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-8 text-center">
+              <Loader2 className="w-5 h-5 text-accent-400 animate-spin" />
+              <p className="text-[12.5px] font-semibold text-base-300">Lendo a nota com IA...</p>
+            </div>
+          ) : (
+            <>
+              {notaImportando.extracaoStatus === 'erro' ? (
+                <div className="flex items-start gap-2 bg-negative-500/10 border border-negative-500/30 rounded-lg px-3 py-2.5 mb-3">
+                  <AlertTriangle className="w-3.5 h-3.5 text-negative-400 mt-0.5 shrink-0" />
+                  <p className="text-[11.5px] text-negative-300">
+                    Não foi possível ler o PDF automaticamente ({notaImportando.extracaoErro ?? 'erro desconhecido'}). Preencha os campos manualmente abaixo.
+                  </p>
+                </div>
+              ) : (
+                <div className="flex items-start gap-2 bg-accent-500/10 border border-accent-500/30 rounded-lg px-3 py-2.5 mb-3">
+                  <Check className="w-3.5 h-3.5 text-accent-400 mt-0.5 shrink-0" />
+                  <p className="text-[11.5px] text-accent-300">Preenchido pela IA a partir do PDF — confira os valores antes de confirmar.</p>
+                </div>
+              )}
+
+              {anexosPorNota.has(notaImportando.id) && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const anexo = anexosPorNota.get(notaImportando.id)!
+                    setDownloadingPdfId(anexo.id)
+                    try {
+                      window.open(await getDownloadUrl(anexo.storagePath), '_blank')
+                    } catch {
+                      showToast('Não foi possível abrir o PDF. Tente novamente.', 'error')
+                    } finally {
+                      setDownloadingPdfId(null)
+                    }
+                  }}
+                  className="flex items-center gap-1.5 text-[11px] font-semibold bg-base-925 border border-base-700 rounded-lg px-2.5 py-1.5 text-base-300 hover:text-accent-300 mb-3"
+                >
+                  {downloadingPdfId === anexosPorNota.get(notaImportando.id)?.id
+                    ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    : <FileText className="w-3.5 h-3.5 text-negative-400" />}
+                  {anexosPorNota.get(notaImportando.id)!.name}
+                </button>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <Field label="Número da Nota (opcional)">
+                  <Input value={numero} onChange={(e) => setNumero(e.target.value)} placeholder="Ex: 2026/00123" />
+                </Field>
+                <Field label="Cliente">
+                  <Select value={clientId} onChange={(e) => setClientId(e.target.value)}>
+                    <option value="">Sem cliente vinculado</option>
+                    {clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </Select>
+                  {!clientId && notaImportando.clienteNomeExtraido && (
+                    <p className="text-[10.5px] text-warning-400 mt-1">⚠ "{notaImportando.clienteNomeExtraido}" lido no PDF, sem cliente correspondente — selecione manualmente.</p>
+                  )}
+                </Field>
+                <Field label="Data de Emissão"><Input type="date" value={dataEmissao} onChange={(e) => setDataEmissao(e.target.value)} /></Field>
+                <Field label="Valor (R$)"><CurrencyInput value={valor} onChange={(v) => setValor(v ?? 0)} /></Field>
+                <div className="md:col-span-2">
+                  <Field label="Descrição (opcional)"><Input value={descricao} onChange={(e) => setDescricao(e.target.value)} /></Field>
+                </div>
+                <div className="md:col-span-2 flex justify-end gap-2">
+                  <Button variant="secondary" onClick={() => cancelarImportacao.mutate(notaImportando.id, { onSuccess: fecharImportacao })} disabled={cancelarImportacao.isPending}>
+                    Cancelar
+                  </Button>
+                  <Button onClick={salvarImportacao} disabled={!valor || updateNotaFiscal.isPending}>
+                    {updateNotaFiscal.isPending ? 'Salvando...' : 'Confirmar e salvar'}
+                  </Button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {!notaImportando && formAberto && (
         <div className="mb-4 pb-4 border-b border-base-800">
           {editando && <p className="text-[11.5px] font-bold text-accent-400 mb-2">Editando nota fiscal</p>}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -239,8 +395,12 @@ export default function NotasFiscaisSection() {
               {anosOrdenados.map((ano) => {
                 const mesesDoAno = notasAgrupadas.get(ano)!
                 const itensDoAno = Array.from(mesesDoAno.values()).flat()
-                const totalAno = itensDoAno.reduce((s, n) => s + n.valor, 0)
-                const pendentesAno = itensDoAno.filter((n) => n.transactionIds.length === 0).length
+                // Rascunho ainda não tem valor confiável (pode estar sendo lido, ter
+                // dado erro, ou já lido mas ainda não revisado) — fora do total e da
+                // contagem de "sem vínculo", mesmo raciocínio de receitaDoMes.
+                const confirmadasDoAno = itensDoAno.filter((n) => n.status === 'confirmada')
+                const totalAno = confirmadasDoAno.reduce((s, n) => s + n.valor, 0)
+                const pendentesAno = confirmadasDoAno.filter((n) => n.transactionIds.length === 0).length
                 const aberto = anoAberto(ano)
                 const mesesOrdenados = Array.from(mesesDoAno.keys()).sort((a, b) => b.localeCompare(a))
                 return (
@@ -266,8 +426,9 @@ export default function NotasFiscaisSection() {
                       <div className="flex flex-col gap-1.5 ml-3.5 pl-3 border-l-2 border-base-800">
                         {mesesOrdenados.map((mes) => {
                           const itens = mesesDoAno.get(mes)!
-                          const total = itens.reduce((s, n) => s + n.valor, 0)
-                          const pendentes = itens.filter((n) => n.transactionIds.length === 0).length
+                          const confirmadas = itens.filter((n) => n.status === 'confirmada')
+                          const total = confirmadas.reduce((s, n) => s + n.valor, 0)
+                          const pendentes = confirmadas.filter((n) => n.transactionIds.length === 0).length
                           const mesEstaAberto = mesAberto(mes)
                           return (
                             <div key={mes} className="flex flex-col gap-1.5">
@@ -293,6 +454,34 @@ export default function NotasFiscaisSection() {
                               {mesEstaAberto && (
                                 <div className="flex flex-col gap-1.5">
                                   {itens.map((n) => {
+                                    const anexo = anexosPorNota.get(n.id)
+
+                                    // Rascunho (importado por PDF, pendente de revisão — ainda sendo
+                                    // lido, deu erro, ou já lido mas a aba foi fechada antes de
+                                    // confirmar): linha compacta com um jeito de retomar, não a linha
+                                    // completa de conferência (que só faz sentido pra nota confirmada).
+                                    if (n.status === 'rascunho') {
+                                      return (
+                                        <div key={n.id} className="flex items-center gap-3 bg-warning-500/5 border border-warning-500/20 rounded-lg px-3 py-2 flex-wrap sm:flex-nowrap">
+                                          <div className="flex-1 min-w-0">
+                                            <p className="text-[13px] text-base-200 truncate">
+                                              <span className="text-[9.5px] font-bold uppercase tracking-wide bg-warning-500/15 text-warning-400 rounded px-1.5 py-px mr-1.5">Rascunho</span>
+                                              {n.numero || clientName(n.clientId) !== '—' ? `${n.numero ?? 'sem número'} — ${clientName(n.clientId)}` : 'Importado por PDF'}
+                                            </p>
+                                            <p className="text-[10.5px] text-base-500">
+                                              {n.extracaoStatus === 'processando' ? 'Lendo com IA...' : n.extracaoStatus === 'erro' ? 'Leitura falhou — revise manualmente' : 'Pronta pra revisão'}
+                                            </p>
+                                          </div>
+                                          <button onClick={() => retomarRevisao(n)} className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold bg-warning-500/12 border-warning-500/30 text-warning-400 shrink-0">
+                                            <Pencil className="w-3.5 h-3.5" /> Revisar
+                                          </button>
+                                          <button onClick={() => setDeleting(n)} className="p-1.5 text-base-400 hover:text-negative-400 hover:bg-base-800 rounded transition shrink-0">
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                          </button>
+                                        </div>
+                                      )
+                                    }
+
                                     const vinculos = n.transactionIds
                                       .map((id) => transactions.find((t) => t.id === id))
                                       .filter((t): t is Transaction => !!t)
@@ -330,6 +519,24 @@ export default function NotasFiscaisSection() {
                                             </>
                                           )}
                                         </button>
+                                        {anexo && (
+                                          <button
+                                            onClick={async () => {
+                                              setDownloadingPdfId(anexo.id)
+                                              try {
+                                                window.open(await getDownloadUrl(anexo.storagePath), '_blank')
+                                              } catch {
+                                                showToast('Não foi possível abrir o PDF. Tente novamente.', 'error')
+                                              } finally {
+                                                setDownloadingPdfId(null)
+                                              }
+                                            }}
+                                            title="Ver PDF da nota"
+                                            className="p-1.5 text-negative-400 hover:text-negative-300 hover:bg-base-800 rounded transition shrink-0"
+                                          >
+                                            {downloadingPdfId === anexo.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
+                                          </button>
+                                        )}
                                         <button onClick={() => abrirEdicao(n)} className="p-1.5 text-base-400 hover:text-accent-400 hover:bg-base-800 rounded transition shrink-0">
                                           <Pencil className="w-3.5 h-3.5" />
                                         </button>
@@ -375,13 +582,24 @@ export default function NotasFiscaisSection() {
 
       <ConfirmDialog
         open={!!deleting}
-        title="Excluir registro de nota fiscal?"
-        description="Isso remove só o registro de conferência — não afeta a nota emitida de verdade no portal da prefeitura."
-        confirmLabel="Excluir"
+        title={deleting?.status === 'rascunho' ? 'Descartar rascunho importado?' : 'Excluir registro de nota fiscal?'}
+        description={
+          deleting?.status === 'rascunho'
+            ? 'Descarta o rascunho e o PDF importado — não afeta a nota emitida de verdade no portal da prefeitura.'
+            : 'Isso remove só o registro de conferência — não afeta a nota emitida de verdade no portal da prefeitura.'
+        }
+        confirmLabel={deleting?.status === 'rascunho' ? 'Descartar' : 'Excluir'}
         danger
         onCancel={() => setDeleting(null)}
-        onConfirm={() => { if (deleting) deleteNotaFiscal.mutate(deleting.id, { onSuccess: () => setDeleting(null) }) }}
-        isLoading={deleteNotaFiscal.isPending}
+        onConfirm={() => {
+          if (!deleting) return
+          if (deleting.status === 'rascunho') {
+            cancelarImportacao.mutate(deleting.id, { onSuccess: () => setDeleting(null) })
+          } else {
+            deleteNotaFiscal.mutate(deleting.id, { onSuccess: () => setDeleting(null) })
+          }
+        }}
+        isLoading={deleteNotaFiscal.isPending || cancelarImportacao.isPending}
       />
 
       {vinculando && (

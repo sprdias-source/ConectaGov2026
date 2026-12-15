@@ -241,6 +241,39 @@ export function useBiddingIdsComDocumentosFinais() {
   }
 }
 
+// Usado pelo botão "ver PDF" em Notas Fiscais Emitidas: busca de uma vez só
+// o anexo (categoria 'Nota Fiscal') de cada nota fiscal, em vez de uma
+// consulta por nota. Só pode existir um PDF por nota na prática (um único
+// botão de importar por nota), mas se um dia existir mais de um, fica com o
+// mais recente.
+export function useNotaFiscalAnexos() {
+  const { user } = useAuth()
+
+  const query = useQuery({
+    queryKey: [...QUERY_KEY, 'por-nota-fiscal'],
+    enabled: !!user,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('attached_files')
+        .select('*')
+        .eq('entity_type', 'nota_fiscal')
+        .eq('category', 'Nota Fiscal')
+        .order('created_at', { ascending: false })
+      if (error) throw error
+      const porNota = new Map<string, AttachedFile>()
+      for (const row of data.map(fromFileRow)) {
+        if (row.entityId && !porNota.has(row.entityId)) porNota.set(row.entityId, row)
+      }
+      return porNota
+    },
+  })
+
+  return {
+    anexosPorNota: query.data ?? new Map<string, AttachedFile>(),
+    isLoading: query.isLoading,
+  }
+}
+
 // Mesmo padrão de useBiddingIdsComDocumentosFinais, mas pra saber quais
 // Oportunidades já têm o Edital anexado — usado no quadro (Kanban) de
 // Oportunidades pra mostrar o selo "Edital" em cada card sem precisar de

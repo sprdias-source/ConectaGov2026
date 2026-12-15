@@ -158,7 +158,11 @@ export function useSimplesNacional() {
   // usada, pra UI poder avisar quando o número é o fallback (e não a nota
   // real) numa competência deste ano — sinal de nota ainda não registrada.
   const receitaDoMes = (mesRef: string): { valor: number; baseadoEmNotas: boolean } => {
-    const notasDoMes = notasFiscais.filter((n) => n.competencia === mesRef)
+    // Só considera nota 'confirmada' — um rascunho pendente de revisão (ex:
+    // importado por PDF, aguardando a IA ou o usuário conferir) nunca deve
+    // inflar RBT12/DAS antes de alguém confirmar os valores extraídos; cai
+    // pro fallback de Contas a Receber enquanto isso (ver abaixo).
+    const notasDoMes = notasFiscais.filter((n) => n.competencia === mesRef && n.status === 'confirmada')
     if (notasDoMes.length > 0) {
       return { valor: notasDoMes.reduce((s, n) => s + n.valor, 0), baseadoEmNotas: true }
     }

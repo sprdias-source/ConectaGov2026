@@ -379,8 +379,8 @@ export interface Receipt {
   createdAt: string
 }
 
-export type FileCategory = 'Edital' | 'Termo de Referência' | 'Contrato' | 'Recibo' | 'Certidão' | 'Outro' | 'Checklist' | 'Proposta' | 'Proposta Readequada' | 'Declaração' | 'Modelo Portal Compras' | 'Empenho' | 'Ata de Sessão' | 'Proposta Readequada (versão anterior)'
-export type FileEntityType = 'licitacao' | 'contrato' | 'recibo' | 'cliente' | 'funcionario' | 'empenho' | 'oportunidade'
+export type FileCategory = 'Edital' | 'Termo de Referência' | 'Contrato' | 'Recibo' | 'Certidão' | 'Outro' | 'Checklist' | 'Proposta' | 'Proposta Readequada' | 'Declaração' | 'Modelo Portal Compras' | 'Empenho' | 'Ata de Sessão' | 'Proposta Readequada (versão anterior)' | 'Nota Fiscal'
+export type FileEntityType = 'licitacao' | 'contrato' | 'recibo' | 'cliente' | 'funcionario' | 'empenho' | 'oportunidade' | 'nota_fiscal'
 
 export interface AttachedFile {
   id: string
@@ -969,6 +969,11 @@ export interface TipoServico {
 
 export type NotaFiscalStatus = 'rascunho' | 'confirmada'
 
+// Status da leitura por IA (ver migration 070 e Extrair-nota-fiscal) — só
+// existe enquanto a nota está em 'rascunho', pendente de revisão; depois de
+// confirmada deixa de importar e fica null.
+export type NotaFiscalExtracaoStatus = 'processando' | 'concluido' | 'erro'
+
 export interface NotaFiscalEmitida {
   id: string
   userId: string
@@ -985,6 +990,11 @@ export interface NotaFiscalEmitida {
   // nota, já que é isso que a Receita Federal também enxerga).
   transactionIds: string[]
   status: NotaFiscalStatus
+  extracaoStatus: NotaFiscalExtracaoStatus | null
+  extracaoErro: string | null
+  // Nome do cliente tal como a IA leu no PDF — usado na revisão quando não
+  // bateu com nenhum cliente cadastrado (clientId fica null nesse caso).
+  clienteNomeExtraido: string | null
   createdAt: string
   updatedAt: string
 }
