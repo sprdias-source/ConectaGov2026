@@ -13,7 +13,15 @@ import { todayLocalISO } from '../../lib/dateUtils'
 // 18 §5º-J) inclui o FGTS efetivamente recolhido, não só Folha + Pró-labore
 // — sem ele, o Fator R sai sistematicamente abaixo do real e pode indicar
 // uma troca de anexo tributário (III → V) que na verdade não é devida.
-const CATEGORIAS_FOLHA = ['Folha de Pagamento', 'Pró-Labore', 'FGTS a Recolher']
+const CATEGORIAS_FOLHA_LIQUIDO = ['Folha de Pagamento', 'Pró-Labore']
+// Guias de INSS/IRRF retidas na fonte — lançadas à parte (consolidadas por
+// competência, ver upsertEncargoConsolidado em FuncionariosPage.tsx), nunca
+// descontadas do valor da própria transação de Folha/Pró-labore (que grava
+// o LÍQUIDO já pago ao colaborador). Somar essas guias de volta reconstrói
+// o valor BRUTO que o Fator R exige — sem isso, o numerador saía
+// sistematicamente abaixo do valor real, subestimando o Fator R.
+const CATEGORIAS_GUIAS_ENCARGO = ['INSS a Recolher (GPS)', 'IRRF a Recolher (DARF)', 'FGTS a Recolher']
+const CATEGORIAS_FOLHA = [...CATEGORIAS_FOLHA_LIQUIDO, ...CATEGORIAS_GUIAS_ENCARGO]
 
 export default function AbaPessoal() {
   const { employees } = useEmployees()
@@ -43,16 +51,32 @@ export default function AbaPessoal() {
   // Fator R: (folha + pró-labore dos últimos 12 meses) ÷ RBT12 — define se o
   // anexo correto do Simples Nacional é III (≥28%) ou V (<28%). Só faz
   // sentido enquanto o regime vigente for Simples Nacional.
+  //
+  // Janela idêntica à de calcularRbt12 (useSimplesNacional.ts): os 12 meses
+  // ANTERIORES à competência atual, SEM incluir o mês corrente (que ainda
+  // nem fechou) — antes, essa janela ia de mes-12 até mes-1 (ambos
+  // inclusive) e por isso incluía o mês corrente, enquanto o RBT12 (usado
+  // como denominador logo abaixo) parava no mês anterior: numerador e
+  // denominador comparavam períodos diferentes dentro da mesma fração.
   const { folha12Meses, rbt12, fatorR } = useMemo(() => {
     const [ano, mes] = competenciaAtual.split('-').map(Number)
-    const inicio = new Date(ano, mes - 12, 1)
     const fim = new Date(ano, mes - 1, 1)
+    const inicio = new Date(ano, mes - 13, 1)
+
     const folha = transactionsReais
       .filter((t) => t.type === 'Pagar' && CATEGORIAS_FOLHA.includes(t.category))
       .filter((t) => {
         const d = new Date(t.dueDate + 'T12:00:00')
-        const dMes = new Date(d.getFullYear(), d.getMonth(), 1)
-        return dMes >= inicio && dMes <= fim
+        // Guias de INSS/IRRF/FGTS vencem no dia 20 do mês SEGUINTE à
+        // competência que as gerou (nextMonthDay20, FuncionariosPage.tsx)
+        // — diferente da Folha de Pagamento/Pró-labore, lançada no dia 05
+        // da PRÓPRIA competência. Volta 1 mês pra recuperar a competência
+        // de origem da guia antes de testar contra a janela — sem isso, a
+        // guia de uma competência contava na janela do mês seguinte à
+        // transação de folha correspondente.
+        const ehGuiaDeEncargo = CATEGORIAS_GUIAS_ENCARGO.includes(t.category)
+        const dMes = new Date(d.getFullYear(), d.getMonth() - (ehGuiaDeEncargo ? 1 : 0), 1)
+        return dMes >= inicio && dMes < fim
       })
       .reduce((s, t) => s + t.value, 0)
     const rbt = calcularRbt12(competenciaAtual)
