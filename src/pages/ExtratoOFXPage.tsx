@@ -52,7 +52,16 @@ function parseOFX(content: string): { entries: OFXEntry[]; descartados: number }
 
     const description = get('MEMO') || get('NAME') || 'Sem descricao'
     const trnType = get('TRNTYPE').toUpperCase()
-    const type: 'CREDIT' | 'DEBIT' = (trnType === 'CREDIT' || value > 0) ? 'CREDIT' : 'DEBIT'
+    // O sinal de TRNAMT é quem define a direção no padrão OFX (negativo =
+    // saída, positivo = entrada) — TRNTYPE é só uma classificação descritiva
+    // (CHECK, PAYMENT, XFER, FEE, DEP, etc.), nem sempre 'CREDIT'/'DEBIT'
+    // literal mesmo pra lançamentos de entrada/saída. A lógica antiga usava
+    // OR (trnType === 'CREDIT' || value > 0): se um banco exportasse
+    // TRNTYPE=CREDIT com um TRNAMT negativo, o OR forçava 'CREDIT' mesmo com
+    // o valor indicando saída — o sinal sempre deveria prevalecer. TRNTYPE
+    // só desempata quando o valor vem exatamente zero (sem sinal nenhum pra
+    // confiar).
+    const type: 'CREDIT' | 'DEBIT' = value !== 0 ? (value > 0 ? 'CREDIT' : 'DEBIT') : (trnType === 'CREDIT' ? 'CREDIT' : 'DEBIT')
     const id = get('FITID') || dateStr + '-' + value + '-' + Math.random().toString(36).slice(2, 6)
 
     entries.push({ id, date: dateStr, description, value: Math.abs(value), type })

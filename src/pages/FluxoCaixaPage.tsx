@@ -181,7 +181,7 @@ export default function FluxoCaixaPage() {
                     <div key={t.id} className="flex items-center justify-between gap-2 bg-base-850/60 rounded-lg px-3 py-2">
                       <div className="min-w-0">
                         <p className="text-[12px] font-medium text-base-200 truncate">{t.description}</p>
-                        <p className="text-[10px] text-base-500">{clientName(t.clientId)} · {new Date(t.paymentDate ?? t.dueDate).toLocaleDateString('pt-BR')}</p>
+                        <p className="text-[10px] text-base-500">{clientName(t.clientId)} · {new Date((t.paymentDate ?? t.dueDate) + 'T12:00:00').toLocaleDateString('pt-BR')}</p>
                       </div>
                       <span className={`font-mono font-bold text-[12px] shrink-0 ${t.type === 'Receber' ? 'text-positive-400' : 'text-negative-300'}`}>
                         {t.type === 'Receber' ? '+' : '−'}{formatBRL(t.value)}
