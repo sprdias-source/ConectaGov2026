@@ -1,0 +1,25 @@
+-- ============================================================================
+-- ConectaGov — Migração 073: amplia a precisão de valor_unitario_ofertado
+-- ============================================================================
+-- Cole este script no SQL Editor do Supabase e clique em Run.
+--
+-- ACHADO DA AUDITORIA: salvarRateio (LicitacaoPage.tsx) calcula
+-- valorUnitario = valorTotal / quantidade e grava em
+-- bidding_items.valor_unitario_ofertado, uma coluna numeric(14,4) — só 4
+-- casas decimais. Pra item com quantidade grande, a divisão exige mais
+-- casas decimais do que a coluna guarda: ex. quantidade=1.000.000 e
+-- valorTotal rateado R$ 33.333,34 → valorUnitario exato = 0,03333334 (8
+-- casas) → arredondado pra 0,0333 (4 casas) ao gravar. Quando a proposta é
+-- reconstruída depois (buildLinhasPreviewProposta e as duas Edge Functions
+-- de geração de PDF: quantidade × valorUnitarioOfertado), o total volta
+-- R$ 33.300,00 — R$ 33,34 de diferença, que pode aparecer na proposta em
+-- PDF entregue ao órgão público e se propaga pro Valor Ganho de Fato
+-- (recalcularValorGanhoSeAutomatico, useBiddings.ts).
+--
+-- CORREÇÃO: amplia a coluna pra numeric(18,8) — 8 casas decimais cobrem com
+-- folga as quantidades realistas de um edital (erro residual fica bem
+-- abaixo de 1 centavo até pra quantidades na casa dos milhões), sem exigir
+-- nenhuma mudança no resto do código: todo lugar que já faz
+-- quantidade × valorUnitarioOfertado passa a reconstruir o total corretamente
+-- só por guardar mais casas decimais.
+alter table bidding_items alter column valor_unitario_ofertado type numeric(18,8);
