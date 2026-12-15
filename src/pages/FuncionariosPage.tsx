@@ -61,13 +61,19 @@ function calcularFechamentoFolha(employee: Employee, bonus: number, tipoSaidaSoc
   // calculava para Sócio/Pró-labore, deixando o CLT sem nenhuma retenção,
   // o que não reflete a realidade.
   const temRetencao = (isProLabore && tipoSaidaSocio === 'pro_labore') || isCLT
-  const inssValor = temRetencao ? employee.salaryBase * (employee.inssPercentual / 100) : 0
-  const irrfValor = temRetencao ? employee.salaryBase * (employee.irrfPercentual / 100) : 0
+  // Base de cálculo do INSS/IRRF/FGTS é a remuneração TOTAL da competência —
+  // salário-base + qualquer bônus lançado junto no fechamento — não só o
+  // salário-base isolado. Antes, um bônus ia inteiro pro líquido do
+  // colaborador sem nenhum INSS/IRRF/FGTS incidir sobre ele, deixando as
+  // guias (GPS/DARF/FGTS Digital) subcalculadas.
+  const baseCalculo = employee.salaryBase + bonus
+  const inssValor = temRetencao ? baseCalculo * (employee.inssPercentual / 100) : 0
+  const irrfValor = temRetencao ? baseCalculo * (employee.irrfPercentual / 100) : 0
   // FGTS é encargo PATRONAL (a empresa deposita, não desconta do
   // colaborador) — só existe para CLT, nunca para Sócio/Pró-labore,
   // Autônomo ou Estágio (que tem regras próprias, geralmente sem FGTS
   // obrigatório salvo contrato de aprendizagem).
-  const fgtsValor = isCLT ? employee.salaryBase * 0.08 : 0
+  const fgtsValor = isCLT ? baseCalculo * 0.08 : 0
 
   const liquido = employee.salaryBase + bonus - inssValor - irrfValor - employee.outrosEncargos
 
