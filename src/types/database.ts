@@ -2886,6 +2886,10 @@ export type Database = {
         Args: { hora_brasilia: string }
         Returns: undefined
       }
+      substituir_vinculos_nota_fiscal: {
+        Args: { p_nota_fiscal_id: string; p_transaction_ids: string[] }
+        Returns: undefined
+      }
       tem_acesso: {
         Args: { ferramenta: string; nivel_minimo: string; usuario_id: string }
         Returns: boolean

@@ -419,13 +419,39 @@ async function realizarExtracao(supabase: Supa, doc: Anexo, signal: AbortSignal)
 // data quebrada que ele pode nem notar.
 const DATA_ISO_REGEX = /^\d{4}-\d{2}-\d{2}$/
 
+// Fragmento curto demais (ex: "Ltda" sozinho, por erro de OCR) não é
+// confiável o bastante pra autoatribuir um cliente de qualquer jeito — nem
+// como correspondência exata, nem parcial.
+const TAMANHO_MINIMO_NOME_CLIENTE = 5
+
 async function buscarClienteCorrespondente(supabase: Supa, ownerId: string, nomeExtraido: string): Promise<string | null> {
   const nome = nomeExtraido.trim()
-  if (!nome) return null
-  const { data: exato } = await supabase.from('clients').select('id').eq('user_id', ownerId).ilike('name', nome)
-  if (exato && exato.length === 1) return exato[0].id as string
-  const { data: parcial } = await supabase.from('clients').select('id').eq('user_id', ownerId).ilike('name', `%${nome}%`)
-  if (parcial && parcial.length === 1) return parcial[0].id as string
+  if (nome.length < TAMANHO_MINIMO_NOME_CLIENTE) return null
+
+  const normaliza = (s: string) => s.trim().toLowerCase()
+  const nomeNorm = normaliza(nome)
+
+  const { data: clientes } = await supabase.from('clients').select('id, name').eq('user_id', ownerId)
+  if (!clientes || clientes.length === 0) return null
+
+  const exatos = clientes.filter((c) => normaliza(c.name as string) === nomeNorm)
+  if (exatos.length === 1) return exatos[0].id as string
+
+  // Combinação parcial SIMÉTRICA: tanto o nome salvo contido no extraído
+  // (ex: PDF trouxe "Prefeitura Municipal de Vacaria - Secretaria de Obras"
+  // e o cliente está cadastrado só como "Prefeitura Municipal de Vacaria")
+  // quanto o extraído contido no salvo (nome lido do PDF mais curto que o
+  // cadastro) — só a 1ª direção era conferida antes, deixando passar
+  // exatamente o caso mais comum (PDF mais verboso que o cadastro) ao
+  // contrário. TAMANHO_MINIMO_NOME_CLIENTE também filtra o lado do nome
+  // cadastrado, pra um cliente com nome curto não "engolir" qualquer PDF
+  // cujo nome do tomador o contenha.
+  const parciais = clientes.filter((c) => {
+    const candidatoNorm = normaliza(c.name as string)
+    if (candidatoNorm.length < TAMANHO_MINIMO_NOME_CLIENTE) return false
+    return candidatoNorm.includes(nomeNorm) || nomeNorm.includes(candidatoNorm)
+  })
+  if (parciais.length === 1) return parciais[0].id as string
   return null
 }
 

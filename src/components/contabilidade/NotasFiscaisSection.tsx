@@ -18,7 +18,7 @@ import type { NotaFiscalEmitida, Transaction } from '../../types/domain'
 // da prefeitura). O relatório de divergência só é confiável se toda nota
 // emitida for registrada aqui.
 export default function NotasFiscaisSection() {
-  const { notasFiscais, addNotaFiscal, updateNotaFiscal, deleteNotaFiscal, vincularTransacoes, importarNotaFiscalPdf, cancelarImportacao } = useNotasFiscais()
+  const { notasFiscais, addNotaFiscal, updateNotaFiscal, deleteNotaFiscal, vincularTransacoes, importarNotaFiscalPdf, cancelarImportacao, notasTravadasIds } = useNotasFiscais()
   const { transactions } = useTransactions()
   const { clients } = useClients()
   const { anexosPorNota } = useNotaFiscalAnexos()
@@ -205,6 +205,14 @@ export default function NotasFiscaisSection() {
   }
 
   const abrirImportar = () => {
+    // Sem essa trava, iniciar um 2º import enquanto o 1º ainda está em
+    // revisão trocava importandoId pro novo rascunho e abandonava o 1º em
+    // silêncio (não é perda de dado — continua recuperável por "Revisar" na
+    // lista — mas confunde quem não percebeu que trocou de nota no meio).
+    if (notaImportando) {
+      showToast('Finalize ou cancele a revisão em andamento antes de importar outro PDF.', 'error')
+      return
+    }
     fecharForm()
     importInputRef.current?.click()
   }
@@ -229,6 +237,11 @@ export default function NotasFiscaisSection() {
   // placeholder em branco se a leitura ainda está rodando/deu erro.
   const retomarRevisao = (n: NotaFiscalEmitida) => {
     fecharForm()
+    // Reseta o guard de preenchimento — sem isso, reabrir um rascunho que já
+    // tinha sido visto antes (camposCarregadosPara já === n.id de uma visita
+    // anterior) não repopulava o formulário que fecharForm acabou de limpar,
+    // e a revisão abria em branco mesmo com os dados da IA intactos no banco.
+    setCamposCarregadosPara(null)
     setImportandoId(n.id)
   }
 
@@ -268,6 +281,14 @@ export default function NotasFiscaisSection() {
             <div className="flex flex-col items-center justify-center gap-2 py-8 text-center">
               <Loader2 className="w-5 h-5 text-accent-400 animate-spin" />
               <p className="text-[12.5px] font-semibold text-base-300">Lendo a nota com IA...</p>
+              {notasTravadasIds.has(notaImportando.id) && (
+                <>
+                  <p className="text-[11px] text-warning-400 max-w-xs">Isso está demorando mais que o esperado — a leitura pode ter travado.</p>
+                  <Button variant="secondary" onClick={() => cancelarImportacao.mutate(notaImportando.id, { onSuccess: fecharImportacao })} disabled={cancelarImportacao.isPending}>
+                    Desistir e preencher manualmente
+                  </Button>
+                </>
+              )}
             </div>
           ) : (
             <>
