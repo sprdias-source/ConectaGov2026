@@ -46,12 +46,20 @@ export function useAccountBalances(accounts: FinancialAccount[], transactions: T
       return fromCents(balanceCents)
     }
 
+    // CORREÇÃO DE BUG (achado da auditoria): antes só somava transações
+    // 'Pagar' e ignorava qualquer 'Receber' vinculado ao cartão — a fatura só
+    // crescia pra sempre, sem NENHUMA forma de reduzi-la depois de paga, nem
+    // manualmente (não existe "Transferência" no modelo de dados; pagar a
+    // fatura de verdade é um lançamento 'Pagar' na conta corrente de origem +
+    // um 'Receber' no próprio cartão representando o crédito que abate o
+    // saldo devedor — mas esse 'Receber' era silenciosamente ignorado aqui).
+    // Agora trata os dois tipos como balanceFor já faz pras contas normais:
+    // 'Pagar' aumenta o que se deve no cartão, 'Receber' abate.
     const faturaFor = (acc: FinancialAccount) => {
       let faturaCents = toCents(acc.startingBalance)
       for (const t of paidTxs) {
-        if (t.type !== 'Pagar') continue
         if (resolveAccountId(t) !== acc.id) continue
-        faturaCents += toCents(t.value)
+        faturaCents += t.type === 'Pagar' ? toCents(t.value) : -toCents(t.value)
       }
       return fromCents(faturaCents)
     }
