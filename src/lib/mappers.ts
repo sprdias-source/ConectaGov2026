@@ -736,6 +736,9 @@ export const fromNotaFiscalRow = (r: Row<'notas_fiscais_emitidas'>, transactionI
   descricao: r.descricao,
   transactionIds,
   status: r.status as NotaFiscalEmitida['status'],
+  extracaoStatus: r.extracao_status as NotaFiscalEmitida['extracaoStatus'],
+  extracaoErro: r.extracao_erro,
+  clienteNomeExtraido: r.cliente_nome_extraido,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 })
@@ -749,6 +752,9 @@ export const toNotaFiscalInsert = (n: Partial<NotaFiscalEmitida>, userId: string
   valor: n.valor ?? 0,
   descricao: n.descricao ?? null,
   status: n.status ?? 'confirmada',
+  extracao_status: n.extracaoStatus ?? null,
+  extracao_erro: n.extracaoErro ?? null,
+  cliente_nome_extraido: n.clienteNomeExtraido ?? null,
 })
 
 export const fromPaymentMethodRow = (r: Row<'payment_methods'>): PaymentMethod => ({
