@@ -1,5 +1,6 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { calcularEmissaoEValidade } from '../_shared/dataBrasil.ts'
 
 const BROWSERLESS_URL = 'https://production-sfo.browserless.io'
 const CORS = {
@@ -133,10 +134,7 @@ serve(async (req) => {
       }), { status: 422, headers: { ...CORS, 'Content-Type': 'application/json' } })
     }
 
-    const hoje = new Date()
-    const validade = new Date(hoje); validade.setDate(validade.getDate() + 30)
-    const dataEmissao = hoje.toISOString().split('T')[0]
-    const dataValidade = validade.toISOString().split('T')[0]
+    const { dataEmissao, dataValidade } = calcularEmissaoEValidade(30)
 
     let storagePath = null
     if (pdfBase64) {

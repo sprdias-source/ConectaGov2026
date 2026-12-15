@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { calcularEmissaoEValidade } from '../_shared/dataBrasil.ts'
 
 const BROWSERLESS_URL = 'https://production-sfo.browserless.io'
 const CORS = {
@@ -216,10 +217,7 @@ Deno.serve(async (req) => {
       throw new Error(`Não foi possível emitir o CRF do FGTS (status: ${resultado.status}). ${detalhe}${contexto}`)
     }
 
-    const hoje = new Date()
-    const validade = new Date(hoje); validade.setDate(validade.getDate() + 30)
-    const dataEmissao = hoje.toISOString().split('T')[0]
-    const dataValidade = validade.toISOString().split('T')[0]
+    const { dataEmissao, dataValidade } = calcularEmissaoEValidade(30)
 
     const bytes = Uint8Array.from(atob(resultado.pdfBase64), (c) => c.charCodeAt(0))
     const path = `${ownerId}/${clientId}/fgts_crf/fgts_crf_${dataEmissao}.pdf`
