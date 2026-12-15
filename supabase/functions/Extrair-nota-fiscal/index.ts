@@ -263,13 +263,13 @@ async function processarDocumento(supabase: Supa, doc: Anexo, signal: AbortSigna
 async function tentarExtracaoComGemini(supabase: Supa, doc: Anexo, apiKey: string, signal: AbortSignal): Promise<Response> {
   const processado = await processarDocumento(supabase, doc, signal)
   const arquivosGeminiParaApagar: string[] = []
-  let fileData: Record<string, unknown>
+  let filePart: Record<string, unknown>
   if (processado.bytes) {
-    fileData = { inline_data: { mime_type: processado.mimeType, data: bytesParaBase64(processado.bytes) } }
+    filePart = { inline_data: { mime_type: processado.mimeType, data: bytesParaBase64(processado.bytes) } }
   } else {
     const geminiFile = await uploadParaGemini(processado.stream!, processado.sizeBytes!, processado.mimeType, doc.name, apiKey, signal)
     arquivosGeminiParaApagar.push(geminiFile.name)
-    fileData = { file_data: { mime_type: processado.mimeType, file_uri: geminiFile.uri } }
+    filePart = { file_data: { mime_type: processado.mimeType, file_uri: geminiFile.uri } }
   }
 
   const genRes = await fetchComRetry(
@@ -278,7 +278,7 @@ async function tentarExtracaoComGemini(supabase: Supa, doc: Anexo, apiKey: strin
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        contents: [{ parts: [{ fileData }, { text: PROMPT }] }],
+        contents: [{ parts: [filePart, { text: PROMPT }] }],
         generationConfig: {
           response_mime_type: 'application/json',
           response_schema: NOTA_SCHEMA,
