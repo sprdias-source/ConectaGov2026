@@ -151,7 +151,14 @@ function useBiddingItemsDaLicitacao(biddingId?: string) {
       for (const [itemId, valorTotal] of Object.entries(novosValoresTotais)) {
         const item = (itensAtuais ?? []).find((i: { id: string }) => i.id === itemId)
         if (!item) continue
-        const valorUnitario = item.quantidade > 0 ? valorTotal / item.quantidade : 0
+        // Arredondado explicitamente em 8 casas (mesma precisão da coluna,
+        // migration 073) em vez de mandar o float bruto da divisão — sem
+        // isso, item com quantidade grande (ex: 1.000.000) exigia mais
+        // casas decimais do que a coluna guardava, e reconstruir
+        // quantidade × valorUnitario depois (na Proposta em PDF, no preview
+        // e no Valor Ganho de Fato) divergia do valor originalmente
+        // rateado em alguns centavos.
+        const valorUnitario = item.quantidade > 0 ? Math.round((valorTotal / item.quantidade) * 1e8) / 1e8 : 0
         await supabase.from('bidding_items').update({ valor_unitario_ofertado: valorUnitario }).eq('id', itemId)
       }
 
