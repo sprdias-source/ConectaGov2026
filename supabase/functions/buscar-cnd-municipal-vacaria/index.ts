@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { calcularEmissaoEValidade } from '../_shared/dataBrasil.ts'
 
 const BROWSERLESS_URL = 'https://production-sfo.browserless.io'
 const CORS = {
@@ -158,10 +159,7 @@ Deno.serve(async (req) => {
       )
     }
 
-    const hoje = new Date()
-    const validade = new Date(hoje); validade.setDate(validade.getDate() + 90)
-    const dataEmissao = hoje.toISOString().split('T')[0]
-    const dataValidade = validade.toISOString().split('T')[0]
+    const { dataEmissao, dataValidade } = calcularEmissaoEValidade(90)
 
     const path = `${ownerId}/${clientId}/cnd_municipal_vacaria/cnd_municipal_${dataEmissao}.pdf`
     const { error: uploadError } = await supabase.storage.from('client-documents')
